@@ -1,0 +1,98 @@
+# OpenTax AXI workflow helpers
+
+Local, zero-runtime-dependency Python helpers for guarded existing-entry updates and read-only filing preparation. **Not a tax engine, IRS filing client, tax-law opinion, or AXI-certified general wrapper.** Four candidate workflow skills are included; the broader six-skill suite and general wrapper remain unfinished. Optional operational-prose research is paused, not completed research or a filing prerequisite.
+
+## Requirements and checkout execution
+
+- Python 3.11+; runtime uses only the standard library.
+- Guarded upstream operations require macOS with `/usr/bin/sandbox-exec` and an explicitly selected OpenTax **2.0.14** executable. Unsupported versions/platforms fail closed; the project does not install or update OpenTax.
+- Explicit private workspace/return/entry context and exclusive writer access. Do not run concurrent raw OpenTax writers or change the executable/code during an operation. The upstream store has no transactional compare-and-swap (CAS).
+
+No package installation, global skill installation, `PYTHONPATH`, network service or hook is required. Set `CHECKOUT` to the absolute path of a reviewed checkout; its launchers resolve the package independently of the current working directory:
+
+```bash
+python3 "$CHECKOUT/scripts/opentax-guard" --help
+python3 "$CHECKOUT/scripts/filing-workflow" --help
+python3 "$CHECKOUT/scripts/prose-study" --help
+python3 "$CHECKOUT/scripts/live-guard-check" --help
+```
+
+Help is not permission to run live-copy tests or model inference. See [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md), and the [release contract](specs/public-release.md).
+
+## Guarded update workflow
+
+1. Establish the correct workspace, return/year, source identity and existing entry. A matching source needs **no write**. Unknown is not zero.
+2. Put a permission-restricted patch JSON outside this checkout, containing only explicitly authorized changes to existing fields. Never place tax data in the repository. Supply a patch object, not an entry envelope or a replacement payload.
+3. Prepare a new private plan:
+
+```bash
+umask 077
+python3 "$CHECKOUT/scripts/opentax-guard" prepare \
+  --workspace "$PRIVATE_WORKSPACE" --binary "$OPENTAX_BINARY" \
+  --return-id "$RETURN_ID" --entry-id "$ENTRY_ID" \
+  --patch-file "$PRIVATE_PATCH_FILE" --artifacts "$NEW_PRIVATE_PLAN_DIR"
+```
+
+4. Review the complete before/candidate state, source evidence, explicit context and executable fingerprint. `--approve` binds exact-plan approval; it does not infer permission to operate on a return.
+5. Apply only the reviewed plan hash and inspect the validated receipt:
+
+```bash
+python3 "$CHECKOUT/scripts/opentax-guard" apply --plan "$PRIVATE_PLAN" --approve "$APPROVED_SHA256"
+python3 "$CHECKOUT/scripts/opentax-guard" receipt --plan "$PRIVATE_PLAN"
+```
+
+The guard derives a **complete fields object** from stored state and the patch. Nested object patches preserve siblings; array edits, new fields, deletion and container-shape changes are unsupported. It rejects stale state, changed executables, null patches, duplicate JSON keys, nonfinite numbers, symlinked/nonprivate artifacts, reused approvals and overlapping cooperative guard writers. It verifies the full return state and a separate entry listing, not just the changed value. Upstream reads are write-denied; updates are confined to the selected return directory; upstream subprocesses are network-denied. Streaming output and owned subprocess cleanup are bounded.
+
+Prepare/apply artifacts are private and exclusive-create, outside the code tree. State workspaces inside the checkout are refused before locks or ledger writes. Approval is single-use across moved/copied plans through a private workspace-global consumption ledger. Never delete ledger records to reuse approval. A cooperative guard lock cannot coordinate raw CLI writers: **exclusive writer operation is mandatory, not an atomicity guarantee**. Positional upstream JSON can be visible to local process inspectors; avoid shared/untrusted machines, shell tracing and echoed payloads.
+
+Compact TOON output uses exit 0 for successful prepare or verified apply/no-op, 1 for operational failure and 2 for usage errors. Only the validated receipt reporter is a shareable operational-status channel; preparation/read streams, plans, raw logs and model narratives remain private. A historical receipt does not certify current state after later edits. See the complete [guard contract](specs/guarded-updates.md).
+
+### Failure and recovery
+
+- `applied_verified` / `noop_verified`: mechanical outcome established, not tax correctness or filing readiness.
+- `failed_unchanged`: failed operation with original state verified.
+- `failed_rolled_back`: failed operation with verified recovery; **not requested-change success**.
+- `recovery_required` / `in_progress`: stop writes and inspect private evidence; never guess success.
+
+Recovery is eligible only when typed evidence establishes safe process cleanup and unchanged metadata/non-target inputs. Missing entries or unrelated drift are not overwritten/recreated. After interruption, verify the original writer has stopped, inspect captured state and obtain separate recovery approval before removing a stale lock or using a snapshot. Never replay a consumed plan. Add/delete, exports, signing, payment and submission remain outside guard coverage.
+
+## Read-only filing and package review
+
+[`scripts/filing-workflow`](docs/filing-workflow.md) provides an all-unknown planning matrix, queue assessment, offline private HTML, dated capability evidence and selected-file package capture/verification. It does not calculate tax, modify returns, export a package, approve a position, sign, transmit or pay. A matching package fingerprint proves selected bytes/context match a trusted manifest, not completeness, human approval or filing readiness.
+
+The eight federal/California TY2022–TY2025 combinations are planning placeholders, not a finding that any particular return exists or is required. All eight end-to-end combinations remain unverified in the [2026-10-16 capability assessment](docs/evaluations/2026-10-16-capabilities.md). Unsupported scope calls for a verified year/jurisdiction-specific route or focused qualified review, not fabricated support or indefinite paralysis.
+
+## Candidate skills and paused research
+
+The four repository candidates are:
+
+- [`opentax-source-entry-axi`](skills/opentax-source-entry-axi/SKILL.md): source reconciliation and guarded existing-entry changes.
+- [`opentax-filing-captain-axi`](skills/opentax-filing-captain-axi/SKILL.md): bounded preparation routing.
+- [`opentax-validation-axi`](skills/opentax-validation-axi/SKILL.md): distinguish sources, schema, calculations and review.
+- [`opentax-package-review-axi`](skills/opentax-package-review-axi/SKILL.md): exact-package review boundaries.
+
+Repository presence does not establish fresh behavior acceptance or global installation. Node-mapper and crypto-loss guidance are part of the unfinished broader design, not additional delivered candidate directories. No installer or hook is supplied by this release; skill replacement requires separate explicit approval and a verified backup.
+
+Optional [`scripts/prose-study`](docs/prose-review-guide.md) supports private operational-report research. It is not on the guard or filing command path. Research remains **paused**: code changes invalidate earlier study freezes, and no study resumption or model inference is authorized by shipping the source. Previously frozen evidence cannot certify changed code. Loopback-only transport, holdout separation and independent review remain necessary if a future study is separately approved.
+
+## Development and evidence
+
+Use only generic synthetic fixtures and isolated temporary directories. Never use a real workspace, taxpayer document, operational plan, private HTML or raw model/command report as a public fixture or issue attachment. See [CONTRIBUTING.md](CONTRIBUTING.md) for privacy review and approval gates.
+
+From the checkout root, the complete local verification commands are:
+
+```bash
+python3 -W error::ResourceWarning -m unittest discover -s tests -v
+ruff check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
+ruff format --check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
+```
+
+Ruff is an optional development tool, not a runtime dependency; do not install/update tools without approval. These commands are instructions, not a claim they were run for this documentation change.
+
+[Historical guard acceptance](docs/evaluations/2026-10-16-guard-acceptance.md) records the dated A rubric, 86 automated tests, 22 live-copy checks, agent failures and separately labeled replays. The [earlier behavior trial](docs/evaluations/2026-10-15-live-skill-behavior.md) retains its failing preservation result. **Live-copy and agent evaluations have not been rerun for this refactor.** Historical grades/counts do not certify the current revision, tax coverage, independent model reliability or a completed suite. Public summaries are publication-sanitized; underlying private evidence is not part of this checkout.
+
+## Licensing and publication
+
+Original software is MIT-licensed; original documentation, including security-policy prose, is CC BY 4.0. Executable code remains MIT even when embedded in documentation. Existing third-party exceptions and attribution remain in force; see [LICENSING.md](LICENSING.md). Licensing never permits disclosure of private evidence.
+
+Follow [SECURITY.md](SECURITY.md) for private vulnerability reporting; never put taxpayer data or raw evidence in public reports. If a usable private route is unavailable, hold the sensitive report and publication rather than disclose publicly; this README does not certify that release gate as resolved. A reviewed checkout is not publication approval. Installation, updates, hooks, remote creation, upload and release publication require separate explicit approval and the [release gates](specs/public-release.md#release-gates).

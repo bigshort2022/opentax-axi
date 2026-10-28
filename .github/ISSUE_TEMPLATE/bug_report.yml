@@ -1,0 +1,57 @@
+name: Synthetic bug report
+description: Report a non-security defect with a minimal, wholly synthetic reproduction.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public form for non-security defects only. Use the private reporting route in SECURITY.md for a possible vulnerability. If that route is unavailable, retain the finding privately; a public issue is not a fallback for security details.
+
+        Do not include taxpayer data, real identifiers or amounts, source documents or source paths, private workspace paths, private screenshots, raw CLI/model logs or narratives, copied return state, private receipts, credentials, ledgers, or operational approval plans (including plan.json). Do not paste real output and redact it. Write a new, independent synthetic example using generic relative fixture paths. Do not run a live return or model inference to fill out this form.
+  - type: checkboxes
+    id: safe-report
+    attributes:
+      label: Public-report boundary
+      options:
+        - label: This is a non-security report; suspected vulnerabilities belong only in an owner-approved private channel as described in SECURITY.md.
+          required: true
+        - label: Every example is wholly synthetic and contains none of the prohibited private data, source paths, screenshots, raw logs or operational approval artifacts listed above.
+          required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Defect and affected component
+      description: Describe the generic behavior and affected command/module. Do not describe a private case or security exploit.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Source revision and tool versions
+      description: Give the public source revision, Python version and OS version. If relevant and already known, give the OpenTax reported version and say whether the reproduction uses a synthetic stand-in. Do not include binary/workspace paths, usernames, device identifiers, environment dumps or raw version output. Write not involved for tools the example does not use; do not invoke live tools just for this report.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal synthetic reproduction
+      description: Supply the smallest independent synthetic fixture and steps in an isolated temporary workspace. Use only generic relative fixture paths. Never attach a real return, source document, raw log, approval plan or private artifact. Stop if reproduction requires protected information or unauthorized operations.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Describe each in your own words, limited to generic status/exit behavior needed to explain the defect. Do not paste raw CLI output, model text or screenshots. Separate observation from inference.
+    validations:
+      required: true
+  - type: textarea
+    id: regression
+    attributes:
+      label: Optional synthetic regression or mitigation
+      description: Describe an isolated behavior/boundary test or a safe workaround. Do not bypass approval, erase locks/ledgers, retry live writes or suggest patch-only recovery.
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        Original form prose: Copyright (c) 2026 OpenTax AXI contributors, CC BY 4.0. Machine-readable configuration and original executable examples are MIT; see LICENSING.md and the full license texts in LICENSE and LICENSES/CC-BY-4.0.txt.

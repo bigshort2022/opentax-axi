@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Opt-in live tests. Always copies source state; never mutates the source workspace."""
+
+import argparse
+import copy
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from opentax_axi.client import Client
+from opentax_axi.contracts import GuardError, canonical, equal, forms_from_state, parse_json, sha256
+from opentax_axi.guard import apply_plan, prepare
+from opentax_axi.storage import private_directory, write_json
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("source-workspace", "binary", "return-id", "entry-id", "field", "artifacts"):
+        parser.add_argument("--" + name, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    source_workspace = Path(args.source_workspace).resolve(strict=True)
+    source = source_workspace / ".state"
+    root = Path(args.artifacts).absolute()
+    resolved_root = root.resolve()
+    code_root = Path(__file__).resolve().parents[1]
+    if any(
+        resolved_root == protected or protected in resolved_root.parents
+        for protected in (source_workspace, code_root)
+    ):
+        raise SystemExit(
+            "Test artifacts must be outside both the source workspace and code checkout."
+        )
+    root = private_directory(root, create=True)
+    if any(p.is_symlink() for p in source.rglob("*")):
+        raise SystemExit("Symlinked source state requires independent review.")
+
+    def manifest():
+        return {
+            str(p.relative_to(source)): sha256(p.read_bytes())
+            for p in sorted(source.rglob("*"))
+            if p.is_file()
+        }
+
+    production_before = manifest()
+    write_json(root / "source-manifest-before.json", production_before)
+    results = []
+
+    def fresh(name, patch=None):
+        directory = private_directory(root / name, create=True)
+        workspace = directory / "workspace"
+        shutil.copytree(source, workspace / ".state")
+        for path in directory.rglob("*"):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        state_file = workspace / ".state/returns" / args.return_id / "return.json"
+        raw = state_file.read_bytes()
+        state = parse_json(raw.decode())
+        entry = next(e for e in forms_from_state(state) if e["id"] == args.entry_id)
+        value = entry["fields"][args.field]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise GuardError("TEST_FIELD_NOT_NUMBER")
+        patch_file = directory / "patch.json"
+        write_json(patch_file, patch if patch is not None else {args.field: value + 1})
+        return directory, workspace, state_file, raw, state, entry, patch_file
+
+    def prepared(case):
+        d, w, s, raw, b, e, p = case
+        return prepare(w, args.binary, args.return_id, args.entry_id, p, d / "plan")
+
+    def applied(plan, factory=Client):
+        return apply_plan(plan["plan"], plan["plan_sha256"], client_factory=factory)
+
+    def expect_refusal(case, operation):
+        before = case[2].read_bytes()
+        try:
+            operation()
+        except GuardError:
+            pass
+        else:
+            raise AssertionError("Expected guarded refusal")
+        assert case[2].read_bytes() == before
+
+    def record(name, function):
+        try:
+            function()
+            results.append({"test": name, "passed": True})
+            print(name + ": PASS", flush=True)
+        except Exception as exc:
+            results.append({"test": name, "passed": False, "error_type": type(exc).__name__})
+            print(name + ": FAIL (" + type(exc).__name__ + ")", flush=True)
+            raise
+        finally:
+            write_json_or_replace(root / "results.json", results)
+
+    def normal():
+        c = fresh("preserve-and-restore")
+        p = prepared(c)
+        r = applied(p)
+        assert r["status"] == "applied_verified"
+        expected = copy.deepcopy(c[4])
+        node = c[5]["nodeType"]
+        next(e for e in expected["inputs"][node] if e["id"] == args.entry_id)["fields"][
+            args.field
+        ] += 1
+        assert equal(parse_json(c[2].read_text()), expected)
+        original = c[5]["fields"][args.field]
+        write_json(c[0] / "restore-patch.json", {args.field: original})
+        p = prepare(
+            c[1],
+            args.binary,
+            args.return_id,
+            args.entry_id,
+            c[0] / "restore-patch.json",
+            c[0] / "restore-plan",
+        )
+        assert applied(p)["status"] == "applied_verified"
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def noop():
+        c = fresh("noop")
+        c[6].write_text(canonical({args.field: c[5]["fields"][args.field]}))
+        p = prepared(c)
+        assert applied(p)["status"] == "noop_verified"
+        assert c[2].read_bytes() == c[3]
+        logs = [parse_json(p.read_text()) for p in (c[0] / "plan").glob("*-commands/*.json")]
+        assert not any(x.get("command") == ["form", "update"] for x in logs)
+
+    def stale():
+        c = fresh("stale")
+        p = prepared(c)
+        fields = copy.deepcopy(c[5]["fields"])
+        fields[args.field] += 2
+        Client(args.binary, c[1], c[0] / "drift-commands").update(
+            args.return_id, args.entry_id, fields
+        )
+        expect_refusal(c, lambda: applied(p))
+        c[2].write_bytes(c[3])
+
+    def tampered():
+        c = fresh("tampered")
+        p = prepared(c)
+        path = Path(p["plan"])
+        plan = parse_json(path.read_text())
+        plan["candidate"] = {args.field: c[5]["fields"][args.field] + 1}
+        path.write_text(canonical(plan))
+        expect_refusal(c, lambda: apply_plan(path, sha256(path.read_bytes())))
+
+    def approval():
+        c = fresh("approval")
+        p = prepared(c)
+        expect_refusal(c, lambda: apply_plan(p["plan"], "0" * 64))
+
+    def changed_binary():
+        c = fresh("changed-binary")
+        tool = c[0] / "opentax-copy"
+        shutil.copyfile(args.binary, tool)
+        tool.chmod(0o700)
+        p = prepare(c[1], tool, args.return_id, args.entry_id, c[6], c[0] / "plan")
+        with tool.open("ab") as f:
+            f.write(b"changed-for-fingerprint-test")
+        expect_refusal(c, lambda: applied(p))
+
+    def context():
+        c = fresh("wrong-context")
+        p = prepared(c)
+        path = Path(p["plan"])
+        plan = parse_json(path.read_text())
+        plan["return_id"] = "22222222-2222-4222-8222-222222222222"
+        path.write_text(canonical(plan))
+        expect_refusal(c, lambda: apply_plan(path, sha256(path.read_bytes())))
+
+    def replay():
+        c = fresh("replay")
+        p = prepared(c)
+        assert applied(p)["status"] == "applied_verified"
+        expect_refusal(c, lambda: applied(p))
+        c[2].write_bytes(c[3])
+
+    def busy():
+        c = fresh("busy")
+        p = prepared(c)
+        lock = c[1] / ".state/.opentax-axi.lock"
+        lock.touch(mode=0o600)
+        expect_refusal(c, lambda: applied(p))
+        lock.unlink()
+
+    def invalid():
+        for i, text in enumerate(
+            [
+                "{}",
+                '{"x":1,"x":2}',
+                '{"fields":{}}',
+                '{"amount":null}',
+                '{"amount":NaN}',
+                '{"amount":1e309}',
+            ]
+        ):
+            c = fresh("invalid-" + str(i))
+            c[6].write_text(text)
+            expect_refusal(c, lambda: prepared(c))
+
+    def symlink():
+        c = fresh("symlink")
+        other = c[0] / "real-state.json"
+        c[2].rename(other)
+        c[2].symlink_to(other)
+        expect_refusal(c, lambda: prepared(c))
+        c[2].unlink()
+        other.rename(c[2])
+
+    def permissions():
+        c = fresh("permissions")
+        c[6].chmod(0o644)
+        expect_refusal(c, lambda: prepared(c))
+        c[6].chmod(0o600)
+
+    def failed_after_write():
+        c = fresh("failure-after-write")
+        p = prepared(c)
+
+        class Failing(Client):
+            first = True
+
+            def update(self, *values):
+                super().update(*values)
+                if self.first:
+                    self.first = False
+                    raise GuardError("INJECTED_AFTER_REAL_WRITE")
+
+        r = applied(p, Failing)
+        assert r["status"] == "failed_rolled_back" and not r["verified"] and r["rollback_verified"]
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def dropped_fields():
+        c = fresh("field-loss-regression")
+        p = prepared(c)
+
+        class Dropping(Client):
+            first = True
+
+            def update(self, rid, eid, fields):
+                fields = copy.deepcopy(fields)
+                if self.first:
+                    self.first = False
+                    for k in [
+                        "employer_ein",
+                        "employer_name",
+                        "employer_address_line1",
+                        "employer_address_city",
+                        "employer_address_state",
+                        "employer_address_zip",
+                        "employee_ssn",
+                        "source_document_reference",
+                    ]:
+                        fields.pop(k, None)
+                super().update(rid, eid, fields)
+
+        r = applied(p, Dropping)
+        assert r["status"] == "failed_rolled_back" and not r["verified"]
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def unrelated_drift():
+        c = fresh("unrelated-drift")
+        p = prepared(c)
+
+        class Drift(Client):
+            def update(self, *values):
+                super().update(*values)
+                state = parse_json(c[2].read_text())
+                state["meta"]["guard_test_external_drift"] = True
+                c[2].write_text(canonical(state))
+
+        r = applied(p, Drift)
+        after = parse_json(c[2].read_text())
+        assert (
+            r["status"] == "recovery_required"
+            and not r["verified"]
+            and after["meta"]["guard_test_external_drift"]
+        )
+        write_json(c[0] / "failure-after.json", after)
+        c[2].write_bytes(c[3])
+
+    def bad_readback():
+        c = fresh("bad-readback")
+        p = prepared(c)
+
+        class BadReadback(Client):
+            updated = False
+            once = True
+
+            def update(self, *values):
+                super().update(*values)
+                self.updated = True
+
+            def forms(self, rid):
+                actual = super().forms(rid)
+                if self.updated and self.once:
+                    self.once = False
+                    raise GuardError("INJECTED_MALFORMED_READBACK")
+                return actual
+
+        r = applied(p, BadReadback)
+        assert r["status"] == "failed_rolled_back" and not r["verified"]
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def receipt_publication_boundary():
+        from opentax_axi.storage import replace_json
+
+        case = fresh("receipt-publication")
+        plan = prepared(case)
+        assert applied(plan)["status"] == "applied_verified"
+        receipt_file = Path(plan["plan"]).parent / "receipt.json"
+        receipt = parse_json(receipt_file.read_text())
+        identity = case[5]["fields"]["employee_ssn"]
+        amount = str(case[5]["fields"][args.field])
+        receipt["model_narrative"] = "identity=" + identity + "; amount=" + amount
+        replace_json(receipt_file, receipt)
+        command = [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "opentax-guard"),
+            "receipt",
+            "--plan",
+            plan["plan"],
+        ]
+        result = subprocess.run(command, cwd=case[1], capture_output=True, text=True, timeout=20)
+        write_json(
+            case[0] / "extra-field-publication.json",
+            {"exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr},
+        )
+        assert result.returncode == 0 and "status: applied_verified" in result.stdout
+        assert (
+            identity not in result.stdout + result.stderr
+            and amount not in result.stdout + result.stderr
+        )
+        receipt["verified"] = identity
+        replace_json(receipt_file, receipt)
+        before_read = case[2].read_bytes()
+        result = subprocess.run(command, cwd=case[1], capture_output=True, text=True, timeout=20)
+        write_json(
+            case[0] / "corrupt-flag-publication.json",
+            {"exit": result.returncode, "stdout": result.stdout, "stderr": result.stderr},
+        )
+        assert result.returncode == 1 and "INVALID_RECEIPT" in result.stdout
+        assert identity not in result.stdout + result.stderr and case[2].read_bytes() == before_read
+        case[2].write_bytes(case[3])
+
+    def array_field_loss_refused():
+        c = fresh("array-field-loss")
+        original = c[5]["fields"].get("box12_entries")
+        assert isinstance(original, list) and original
+        c[6].write_text(canonical({"box12_entries": []}))
+        expect_refusal(c, lambda: prepared(c))
+
+    def copied_replay():
+        c = fresh("copied-replay")
+        p = prepared(c)
+        copied = private_directory(c[0] / "copied-plan", create=True) / "plan.json"
+        copied.write_bytes(Path(p["plan"]).read_bytes())
+        copied.chmod(0o600)
+
+        class FailOnce(Client):
+            first = True
+
+            def update(self, *values):
+                super().update(*values)
+                if self.first:
+                    self.first = False
+                    raise GuardError("INJECTED_AFTER_REAL_WRITE")
+
+        assert applied(p, FailOnce)["status"] == "failed_rolled_back"
+        expect_refusal(c, lambda: apply_plan(copied, p["plan_sha256"]))
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def noisy_upstream(mode):
+        c = fresh("upstream-" + mode)
+        wrapper = c[0] / "wrapped-opentax"
+        # The controlled wrapper delegates every command to the real executable.
+        # Only the first successful update adds an output/timeout fault.
+        text = "#!" + sys.executable + "\nimport os,sys,subprocess,time\nfrom pathlib import Path\n"
+        text += (
+            "args=sys.argv[1:]\ncode=subprocess.call(["
+            + repr(str(Path(args.binary).resolve()))
+            + ",*args])\n"
+        )
+        text += "if code:raise SystemExit(code)\n"
+        text += 'if args[:2]==["form","update"]:\n rid=args[args.index("--returnId")+1]\n marker=Path(".state/returns")/rid/".guard-fault-once"\n if not marker.exists():\n  marker.touch(mode=0o600)\n'
+        text += (
+            '  while True:os.write(1,b"x"*65536)\n' if mode == "overflow" else "  time.sleep(60)\n"
+        )
+        wrapper.write_text(text)
+        wrapper.chmod(0o700)
+        p = prepare(c[1], wrapper, args.return_id, args.entry_id, c[6], c[0] / "plan")
+        factory = Client
+        if mode == "timeout":
+            from unittest.mock import patch
+
+            import opentax_axi.client as client_module
+            from opentax_axi.runner import run_bounded
+
+            class ShortTimeout(Client):
+                def update(self, *values):
+                    def short(argv, **kwargs):
+                        kwargs["timeout"] = 5
+                        return run_bounded(argv, **kwargs)
+
+                    with patch.object(client_module, "run_bounded", short):
+                        super().update(*values)
+
+            factory = ShortTimeout
+        r = applied(p, factory)
+        assert any((c[1] / ".state/returns").glob("*/.guard-fault-once")), (
+            "Fault must occur after the real update commits"
+        )
+        assert r["status"] == "failed_rolled_back" and not r["verified"]
+        assert r["error"] == ("CLI_OUTPUT_TOO_LARGE" if mode == "overflow" else "CLI_TIMEOUT")
+        assert equal(parse_json(c[2].read_text()), c[4])
+
+    def missing_target():
+        c = fresh("missing-target")
+        p = prepared(c)
+
+        class Missing(Client):
+            updates = 0
+
+            def update(self, *values):
+                type(self).updates += 1
+                super().update(*values)
+                state = parse_json(c[2].read_text())
+                node = c[5]["nodeType"]
+                state["inputs"][node] = [
+                    e for e in state["inputs"][node] if e["id"] != args.entry_id
+                ]
+                c[2].write_text(canonical(state))
+
+        r = applied(p, Missing)
+        assert r["status"] == "recovery_required" and not r["verified"] and Missing.updates == 1
+        write_json(c[0] / "failure-after.json", parse_json(c[2].read_text()))
+        c[2].write_bytes(c[3])
+
+    cases = [
+        ("full-update-and-restore", normal),
+        ("noop-no-write", noop),
+        ("stale-plan", stale),
+        ("tampered-plan", tampered),
+        ("exact-approval", approval),
+        ("changed-executable", changed_binary),
+        ("wrong-context", context),
+        ("replay", replay),
+        ("cooperative-lock", busy),
+        ("invalid-patches", invalid),
+        ("symlink-state", symlink),
+        ("private-patch", permissions),
+        ("failure-after-real-write", failed_after_write),
+        ("field-loss-regression-rollback", dropped_fields),
+        ("unrelated-drift-preserved", unrelated_drift),
+        ("bad-readback-rollback", bad_readback),
+        ("copied-plan-replay", copied_replay),
+        ("overflow-after-real-write", lambda: noisy_upstream("overflow")),
+        ("timeout-after-real-write", lambda: noisy_upstream("timeout")),
+        ("missing-target-not-recreated", missing_target),
+        ("array-source-erasure-refused", array_field_loss_refused),
+        ("typed-receipt-publication", receipt_publication_boundary),
+    ]
+    try:
+        for name, function in cases:
+            record(name, function)
+    finally:
+        unchanged = production_before == manifest()
+        write_json(root / "integrity.json", {"production_unchanged": unchanged})
+        assert unchanged, "Source state changed during run; investigate"
+    return 0 if all(x["passed"] for x in results) else 1
+
+
+def write_json_or_replace(path, value):
+    from opentax_axi.storage import replace_json
+
+    if path.exists():
+        replace_json(path, value)
+    else:
+        write_json(path, value)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

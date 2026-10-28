@@ -1,0 +1,58 @@
+name: Synthetic checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-checks:
+    # GitHub-hosted arm64 macOS; not a private tax workstation.
+    # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source without persisted credentials
+        # v7.0.1: https://api.github.com/repos/actions/checkout/git/ref/tags/v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        # v7.1.0: https://api.github.com/repos/actions/setup-python/git/ref/tags/v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned CI-only development tool
+        # No project installation or runtime dependencies; no pip cache.
+        run: python3 -m pip install --disable-pip-version-check --no-cache-dir ruff==0.14.11
+
+      - name: Run complete synthetic unittest suite
+        run: python3 -W error::ResourceWarning -m unittest discover -s tests -v
+
+      - name: Check lint including all extensionless scripts
+        run: >-
+          ruff check opentax_axi tests
+          scripts/opentax-guard scripts/live-guard-check
+          scripts/filing-workflow scripts/prose-study
+
+      - name: Check formatting including all extensionless scripts
+        run: >-
+          ruff format --check opentax_axi tests
+          scripts/opentax-guard scripts/live-guard-check
+          scripts/filing-workflow scripts/prose-study
+
+      - name: Smoke context and help only
+        # No selected workspace, OpenTax download, live-copy operation or study collection.
+        run: |
+          python3 scripts/opentax-guard
+          python3 scripts/opentax-guard --help
+          python3 scripts/filing-workflow
+          python3 scripts/filing-workflow --help
+          python3 scripts/prose-study
+          python3 scripts/prose-study --help
+          python3 scripts/live-guard-check --help

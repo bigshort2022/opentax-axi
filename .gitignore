@@ -1,0 +1,31 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+.coverage
+.coverage.*
+.ruff_cache/
+htmlcov/
+# Local environments, test/editor caches and generated build metadata only.
+.env
+.env.*
+!.env.example
+!.env.sample
+.pytest_cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.nox/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+build/
+dist/
+*.egg-info/
+.eggs/
+# Never place live return state or private evaluation artifacts in this checkout.
+.state/
+private/
+artifacts/
