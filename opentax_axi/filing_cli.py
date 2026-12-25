@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from . import capabilities, filing_matrix, package_review
-from .contracts import GuardError, parse_json, sha256
+from .contracts import GuardError, PublicCodeError, parse_json, sha256
 from .filing_view import render
 from .output import emit
 from .storage import (
@@ -39,7 +39,7 @@ def destination(path, outside=None):
     if outside is not None:
         root = Path(outside).resolve(strict=True)
         if path.resolve() == root or root in path.resolve().parents:
-            raise ValueError("OUTPUT_INSIDE_SELECTED_PACKAGE")
+            raise PublicCodeError("OUTPUT_INSIDE_SELECTED_PACKAGE")
     return path
 
 
@@ -216,15 +216,19 @@ def main(argv=None):
             ]
         emit(result)
         return 0
-    except (OSError, ValueError, TypeError, KeyError, GuardError):
-        emit(
-            {
-                "status": "error",
-                "code": "FILING_WORKFLOW_CHECK_FAILED",
-                "next": ["filing-workflow --help", "filing-workflow queue --help"],
-            }
-        )
-        return 1
+    except (GuardError, PublicCodeError) as exc:
+        # Fixed contract codes carry no supplied value; untyped failures might, so collapse.
+        code = exc.code
+    except (OSError, ValueError, TypeError, KeyError):
+        code = "FILING_WORKFLOW_CHECK_FAILED"
+    emit(
+        {
+            "status": "error",
+            "code": code,
+            "next": ["filing-workflow --help", "filing-workflow queue --help"],
+        }
+    )
+    return 1
 
 
 if __name__ == "__main__":

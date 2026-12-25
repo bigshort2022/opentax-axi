@@ -1,7 +1,14 @@
 import copy
 import unittest
 
-from opentax_axi.contracts import GuardError, candidate_fields, canonical, parse_json, validate_plan
+from opentax_axi.contracts import (
+    GuardError,
+    candidate_fields,
+    canonical,
+    equal,
+    parse_json,
+    validate_plan,
+)
 
 STATE = {
     "meta": {"returnId": "11111111-1111-4111-8111-111111111111", "year": 2025},
@@ -67,6 +74,28 @@ class ContractTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(GuardError):
                 parse_json(text)
+
+    def test_scalar_type_changes_are_refused(self):
+        original = {"amount": 10, "flag": True, "name": "kept", "nested": {"x": 2}, "empty": None}
+        for patch, code in [
+            ({"amount": "banana"}, "SCALAR_TYPE_CHANGE"),
+            ({"amount": True}, "SCALAR_TYPE_CHANGE"),
+            ({"flag": 1}, "SCALAR_TYPE_CHANGE"),
+            ({"name": 5}, "SCALAR_TYPE_CHANGE"),
+            ({"nested": {"x": "two"}}, "SCALAR_TYPE_CHANGE"),
+            ({"empty": 5}, "NULL_FIELD_TYPE_UNVERIFIED"),
+        ]:
+            with self.subTest(patch=patch):
+                with self.assertRaises(GuardError) as ctx:
+                    candidate_fields(original, patch)
+                self.assertEqual(ctx.exception.code, code)
+        self.assertEqual(candidate_fields(original, {"amount": 10.5})["amount"], 10.5)
+
+    def test_numbers_compare_by_value_not_spelling(self):
+        value = parse_json('{"x":50000.0,"y":5e4,"z":-0.0,"half":0.5}')
+        self.assertEqual(value, {"x": 50000, "y": 50000, "z": 0, "half": 0.5})
+        self.assertTrue(equal(value["x"], parse_json("50000")))
+        self.assertEqual(canonical(value), '{"half":0.5,"x":50000,"y":50000,"z":0}')
 
     def test_canonical_distinguishes_bool_and_number(self):
         self.assertNotEqual(canonical({"x": True}), canonical({"x": 1}))

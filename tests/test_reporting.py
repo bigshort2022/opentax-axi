@@ -34,6 +34,8 @@ class ReportingTests(unittest.TestCase):
             ("failed_rolled_back", True, True),
             ("recovery_required", False, True),
             ("in_progress", True, False),
+            ("accepted_unverified", True, False),
+            ("accepted_unverified", False, True),
         ]:
             with self.subTest(status=status), self.assertRaises(GuardError):
                 public_receipt(self.receipt(status, verified, rollback), "a" * 64)

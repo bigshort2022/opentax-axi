@@ -38,13 +38,13 @@ jobs:
         run: >-
           ruff check opentax_axi tests
           scripts/opentax-guard scripts/live-guard-check
-          scripts/filing-workflow scripts/prose-study
+          scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
 
       - name: Check formatting including all extensionless scripts
         run: >-
           ruff format --check opentax_axi tests
           scripts/opentax-guard scripts/live-guard-check
-          scripts/filing-workflow scripts/prose-study
+          scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
 
       - name: Smoke context and help only
         # No selected workspace, OpenTax download, live-copy operation or study collection.
@@ -55,4 +55,6 @@ jobs:
           python3 scripts/filing-workflow --help
           python3 scripts/prose-study
           python3 scripts/prose-study --help
+          python3 scripts/synthetic-pipeline
+          python3 scripts/synthetic-pipeline --help
           python3 scripts/live-guard-check --help

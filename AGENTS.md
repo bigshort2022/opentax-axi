@@ -17,8 +17,8 @@ Read `specs/guarded-updates.md` before changing behavior. `plans/` records bound
 
 ```bash
 python3 -W error::ResourceWarning -m unittest discover -s tests -v
-ruff check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
-ruff format --check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
+ruff check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
+ruff format --check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
 ```
 
 Ruff/coverage are optional development tools, not runtime dependencies. `scripts/live-guard-check --help` documents opt-in live-copy tests. Keep their evidence outside this checkout. Do not install/update tools or publish automatically.

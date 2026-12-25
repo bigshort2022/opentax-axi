@@ -23,6 +23,17 @@ class Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+def failure_phase(run, args):
+    """Phase recorded with a blocked run: the requested one, else the stored one, else baseline."""
+    phase = getattr(args, "phase", None)
+    if phase is None:
+        try:
+            phase = study.read(run / "status.json")["phase"]
+        except (OSError, ValueError, GuardError, KeyError, TypeError):
+            return "baseline"
+    return phase if phase in PHASES else "baseline"
+
+
 def main(argv=None):
     os.umask(0o077)
     p = Parser(
@@ -114,20 +125,24 @@ def main(argv=None):
             )
         emit({**result, "next": ["prose-study status --help", "prose-study reviews --help"]})
         return 0
+    except study.Refused as exc:
+        # Nothing changed: report the fixed code and leave status and observer untouched.
+        code = exc.code
     except (OSError, ValueError, GuardError, KeyError, TypeError, AssertionError):
+        code = "STUDY_FAILED"
         if (run / "config.json").exists():
             try:
-                study.update(run, "blocked", getattr(args, "phase", "baseline"))
+                study.update(run, "blocked", failure_phase(run, args))
             except (OSError, ValueError, GuardError, KeyError, TypeError):
                 pass
-        emit(
-            {
-                "status": "error",
-                "code": "STUDY_FAILED",
-                "next": ["prose-study status --help", "prose-study --help"],
-            }
-        )
-        return 1
+    emit(
+        {
+            "status": "error",
+            "code": code,
+            "next": ["prose-study status --help", "prose-study --help"],
+        }
+    )
+    return 1
 
 
 if __name__ == "__main__":

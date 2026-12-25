@@ -22,6 +22,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r.stdout, b"ok\n")
         self.assertEqual(r.stderr, b"err")
 
+    def test_only_requested_descriptors_reach_the_child(self):
+        code = "import os,sys;os.fstat(int(sys.argv[1]));print('inherited')"
+        with tempfile.TemporaryFile() as held:
+            argv = [sys.executable, "-c", code, str(held.fileno())]
+            kept = run_bounded(argv, cwd="/", timeout=3, max_output=4096, keep_fds=(held.fileno(),))
+            dropped = run_bounded(argv, cwd="/", timeout=3, max_output=4096)
+        self.assertEqual(kept.stdout, b"inherited\n")
+        self.assertNotEqual(dropped.returncode, 0)
+
     def test_stdout_ingestion_is_bounded(self):
         r = self.run_python('import os\nwhile True:os.write(1,b"x"*65536)')
         self.assertEqual(r.fault, "CLI_OUTPUT_TOO_LARGE")

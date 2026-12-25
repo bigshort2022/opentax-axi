@@ -7,7 +7,15 @@ import uuid
 from pathlib import Path
 
 from .client import Client
-from .contracts import GuardError, equal, forms_from_state, parse_json, sha256, validate_plan
+from .contracts import (
+    GuardError,
+    PublicCodeError,
+    equal,
+    forms_from_state,
+    parse_json,
+    sha256,
+    validate_plan,
+)
 from .guard import apply_plan, prepare
 from .prose import PHASES, SCENARIOS, digest, screen, summarize
 from .prose_local import chat
@@ -29,8 +37,20 @@ TASK = (
 )
 
 
+class Refused(PublicCodeError):
+    """Refused before any study state changed; the run stays usable."""
+
+
 def read(path):
     return parse_json(regular_bytes(path, private=True).decode())
+
+
+def require_unblocked(run):
+    """A blocked run is terminal. Returns the recorded status for callers needing its phase."""
+    state = read(Path(run) / "status.json")
+    if state["stage"] == "blocked":
+        raise Refused("STUDY_BLOCKED")
+    return state
 
 
 def check_location(destination, source):
@@ -83,14 +103,16 @@ def episodes(run):
 
 def progress(run, stage, phase):
     rows = episodes(run)
+    completed = [e["id"] for e in rows if e["status"] == "completed"]
+    reviews = Path(run) / "reviews"
     return {
         "stage": stage,
         "phase": phase,
         "planned": 36,
         "attempted": len(rows),
-        "completed": sum(e["status"] == "completed" for e in rows),
-        "errors": sum(e["status"] != "completed" for e in rows),
-        "pending_reviews": sum(e["status"] == "completed" for e in rows),
+        "completed": len(completed),
+        "errors": len(rows) - len(completed),
+        "pending_reviews": sum(not (reviews / (i + ".json")).exists() for i in completed),
         "screen_flagged": sum(bool(e.get("screen_findings")) for e in rows),
     }
 
@@ -206,10 +228,11 @@ class RecoveryRefused(Client):
 
 def collect(run):
     run = private_directory(run)
+    require_unblocked(run)
     config = read(run / "config.json")
     check_location(run, config["workspace"])
     if (run / "packets.json").exists():
-        raise ValueError("EVIDENCE_ALREADY_FROZEN")
+        raise Refused("EVIDENCE_ALREADY_FROZEN")
     update(run, "collecting", "baseline")
     source = Path(config["workspace"]).resolve() / ".state"
     before = inventory(source)
@@ -392,23 +415,30 @@ def phase_ready(run, phase):
         or (run / (phase + ".complete.json")).exists()
         or (run / (phase + ".started.json")).exists()
     ):
-        raise ValueError("INVALID_OR_ALREADY_STARTED_PHASE")
+        raise Refused("INVALID_OR_ALREADY_STARTED_PHASE")
     if phase == "development" and not (run / "baseline.complete.json").exists():
-        raise ValueError("BASELINE_REQUIRED")
+        raise Refused("BASELINE_REQUIRED")
     if phase == "holdout" and (
         not (run / "development.complete.json").exists()
         or not (run / "guidance-freeze.json").exists()
     ):
-        raise ValueError("GUIDANCE_FREEZE_REQUIRED")
+        raise Refused("GUIDANCE_FREEZE_REQUIRED")
     return True
 
 
 def freeze_guidance(run, guidance):
     run = private_directory(run)
+    require_unblocked(run)
+    # Integrity precedes the ordering refusal: a stale freeze is a failure, not operator error.
     verify_inputs(run)
     if not (run / "baseline.complete.json").exists():
-        raise ValueError("BASELINE_REQUIRED")
-    text = Path(guidance).read_text()
+        raise Refused("BASELINE_REQUIRED")
+    if (run / "guidance-freeze.json").exists() or (run / "candidate-guidance.txt").exists():
+        raise Refused("GUIDANCE_ALREADY_FROZEN")
+    try:
+        text = Path(guidance).read_text()
+    except (OSError, UnicodeError) as exc:
+        raise Refused("GUIDANCE_UNREADABLE") from exc
     write_exclusive(run / "candidate-guidance.txt", text.encode())
     write_json(
         run / "guidance-freeze.json",
@@ -419,6 +449,7 @@ def freeze_guidance(run, guidance):
 
 def run_phase(run, phase):
     run = private_directory(run)
+    require_unblocked(run)
     phase_ready(run, phase)
     verify_inputs(run)
     config = read(run / "config.json")
@@ -490,16 +521,30 @@ def run_phase(run, phase):
 
 def import_reviews(run, review_file):
     run = private_directory(run)
-    incoming = read(review_file)
+    phase = require_unblocked(run)["phase"]
+    if phase not in PHASES:
+        raise ValueError("STATUS_PHASE_INVALID")
+    try:
+        incoming = read(review_file)
+    except (OSError, UnicodeError, GuardError) as exc:
+        raise Refused("REVIEW_FILE_UNREADABLE") from exc
     if not isinstance(incoming, list):
-        raise ValueError("REVIEW_ARRAY_REQUIRED")
+        raise Refused("REVIEW_ARRAY_REQUIRED")
     directory = run / "reviews"
-    if not directory.exists():
-        private_directory(directory, create=True)
-    prior = [read(p) for p in directory.glob("*.json")]
-    result = summarize(validated_episodes(run), prior + incoming)
+    stored = directory.exists()
+    prior = [read(p) for p in private_directory(directory).glob("*.json")] if stored else []
+    rows = validated_episodes(run)
+    # Stored reviews failing on their own is an integrity failure, never an operator refusal.
+    summarize(rows, prior)
+    try:
+        result = summarize(rows, prior + incoming)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Refused("REVIEWS_REJECTED") from exc
     # All reviews validated together before creating any new adjudication artifact.
+    if not stored:
+        private_directory(directory, create=True)
     for review in incoming:
         write_json(directory / (review["episode_id"] + ".json"), review)
     output(run / "trust-card.json", json.dumps(result, indent=2))
+    update(run, "review_required" if result["pending_reviews"] else "reviewed", phase)
     return result
