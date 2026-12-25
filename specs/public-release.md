@@ -15,11 +15,12 @@ This specification is implemented under `plans/public-release.md`. Local impleme
 
 ## Supported surfaces
 
-- The guard retains prepare/apply/receipt commands, explicit context, version pinning and the requirements in [guarded updates](guarded-updates.md).
+- The guard retains prepare/apply/recover/receipt commands, explicit context, version pinning and the requirements in [guarded updates](guarded-updates.md).
 - Filing preparation retains matrix assessment, offline private views, historical capability evidence and selected-file fingerprints under [filing-first](filing-first.md). Neither a review candidate nor a matching fingerprint authorizes filing.
 - The four existing skill directories remain candidate/reusable guidance with their individual evaluation and installation status stated accurately. The broader six-skill suite remains unfinished.
-- Prose research remains opt-in and paused, with the local-only transport, private evidence, frozen inputs, holdout separation and pending-review semantics in [prose trust](prose-trust.md). Shipping its source does not claim the study was completed.
-- No new tax calculations, year/state support, writes, upstream probing, remote model calls, automatic retries, exports of tax documents, signing, submission or payment are added.
+- Prose research remains opt-in and, for any workspace holding taxpayer data, paused; synthetic-only runs follow the authorization rule in prose trust. It keeps the local-only transport, private evidence, frozen inputs, holdout separation and pending-review semantics in [prose trust](prose-trust.md). Shipping its source does not claim the study was completed.
+- The synthetic pipeline creates its own workspace, and adds entries and exports draft XML only there, under [synthetic pipeline](synthetic-pipeline.md). It never opens an existing workspace.
+- Outside that synthetic workspace, no new tax calculations, year/state support, writes, upstream probing, remote model calls, automatic retries, exports of tax documents, signing, submission or payment are added.
 
 ## Refactoring contract
 
@@ -53,7 +54,7 @@ All existing behavioral contracts remain covered. Tests use synthetic fixtures, 
 
 A reviewed CI workflow runs on ephemeral GitHub-hosted macOS runners with declared Python/tool versions. It uses read-only repository permissions, disables persisted checkout credentials and pins third-party actions to verified full commit SHAs. It does not execute privileged pull-request-target workflows, use a self-hosted tax workstation, access private data/secrets, download OpenTax, contact a model, upload raw evidence or publish releases. Development-only Ruff installation in CI must be declared and pinned; it is not a runtime dependency.
 
-Verification covers the complete unittest suite with ResourceWarnings treated as errors, Ruff lint/format checks explicitly naming all four extensionless scripts, safe command help/capability surfaces and synthetic end-to-end scenarios. Actual private live-copy/agent evaluations require separate authorization and remain outside hosted CI. If not rerun, documentation states that limitation and does not claim renewed live acceptance.
+Verification covers the complete unittest suite with ResourceWarnings treated as errors, Ruff lint/format checks explicitly naming all five extensionless scripts, safe command help/capability surfaces and synthetic end-to-end scenarios. Actual private live-copy/agent evaluations require separate authorization and remain outside hosted CI. If not rerun, documentation states that limitation and does not claim renewed live acceptance.
 
 ## Release gates
 

@@ -21,6 +21,8 @@ import stat
 from contextlib import contextmanager
 from typing import NoReturn
 
+from .contracts import PublicCodeError
+
 MAX_FILES = 256
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
@@ -31,7 +33,7 @@ _HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def _fail(code: str) -> NoReturn:
-    raise ValueError(code) from None
+    raise PublicCodeError(code) from None
 
 
 def _context(context):

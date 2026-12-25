@@ -6,7 +6,8 @@ import json
 import math
 import re
 
-SUPPORTED_VERSION = "2.0.14"
+# Only versions with a recorded live-copy check; see docs/evaluations.
+SUPPORTED_VERSIONS = ("2.0.14", "2.7.0")
 MAX_JSON_BYTES = 16 * 1024 * 1024
 PLAN_KEYS = {
     "format",
@@ -29,9 +30,18 @@ PLAN_KEYS = {
 class GuardError(Exception):
     """A bounded public error code, never an upstream error or private value."""
 
-    def __init__(self, code, *, recovery_allowed=True):
+    def __init__(self, code, *, recovery_allowed=True, plan_sha256=None):
         self.code = code
+        self.plan_sha256 = plan_sha256
         self.recovery_allowed = bool(recovery_allowed) and code != "CLI_CLEANUP_UNCERTAIN"
+        super().__init__(code)
+
+
+class PublicCodeError(ValueError):
+    """A ValueError that is only a fixed public code, unlike stdlib messages that echo input."""
+
+    def __init__(self, code):
+        self.code = code
         super().__init__(code)
 
 
@@ -51,17 +61,18 @@ def parse_json(text):
     def constant(_):
         raise GuardError("NONFINITE_JSON")
 
-    def finite_float(value):
-        result = float(value)
+    def number(text):
+        result = float(text)
         if not math.isfinite(result):
             raise GuardError("NONFINITE_JSON")
-        return result
+        # JSON has one number type: upstream stores 50000.0 as 50000, so compare by value.
+        return int(result) if result.is_integer() else result
 
     try:
         if len(text.encode("utf-8")) > MAX_JSON_BYTES:
             raise GuardError("INPUT_TOO_LARGE")
         return json.loads(
-            text, object_pairs_hook=pairs, parse_constant=constant, parse_float=finite_float
+            text, object_pairs_hook=pairs, parse_constant=constant, parse_float=number
         )
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise GuardError("INVALID_JSON") from exc
@@ -135,6 +146,13 @@ def normalized_forms(forms):
         raise GuardError("UNEXPECTED_FORMS_FORMAT") from exc
 
 
+def _scalar_kind(value):
+    # bool first: Python's bool is an int, JSON's boolean is not a number.
+    if isinstance(value, bool):
+        return "boolean"
+    return "number" if isinstance(value, (int, float)) else "string"
+
+
 def candidate_fields(original, patch):
     if not isinstance(original, dict) or not isinstance(patch, dict) or not patch:
         raise GuardError("INVALID_PATCH")
@@ -165,8 +183,13 @@ def candidate_fields(original, patch):
             # Generic array replacement cannot preserve row identity safely.
             if not equal(old, value):
                 raise GuardError("CONTAINER_CHANGE_REQUIRES_REVIEW")
+        elif old is None:
+            # The stored value is the only type authority; null establishes none.
+            raise GuardError("NULL_FIELD_TYPE_UNVERIFIED")
+        elif _scalar_kind(old) != _scalar_kind(value):
+            raise GuardError("SCALAR_TYPE_CHANGE")
         else:
-            result[key] = copy.deepcopy(value)
+            result[key] = value
     return result
 
 
@@ -178,7 +201,7 @@ def validate_plan(plan):
         or re.fullmatch("[a-f0-9]{32}", plan["plan_id"]) is None
     ):
         raise GuardError("INVALID_PLAN_ID")
-    if plan["version"] != SUPPORTED_VERSION:
+    if plan["version"] not in SUPPORTED_VERSIONS:
         raise GuardError("UNSUPPORTED_VERSION")
     rid, eid = identifier(plan["return_id"], True), identifier(plan["entry_id"])
     for key in ("workspace", "binary", "before_raw", "node_type"):

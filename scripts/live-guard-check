@@ -5,15 +5,17 @@ import argparse
 import copy
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from opentax_axi.client import Client
 from opentax_axi.contracts import GuardError, canonical, equal, forms_from_state, parse_json, sha256
-from opentax_axi.guard import apply_plan, prepare
-from opentax_axi.storage import private_directory, write_json
+from opentax_axi.guard import apply_plan, prepare, recover
+from opentax_axi.storage import private_directory, workspace_lock, write_json
 
 
 def main():
@@ -82,6 +84,14 @@ def main():
         else:
             raise AssertionError("Expected guarded refusal")
         assert case[2].read_bytes() == before
+
+    def expect_code(code, operation):
+        try:
+            operation()
+        except GuardError as exc:
+            assert exc.code == code, exc.code
+        else:
+            raise AssertionError("Expected " + code)
 
     def record(name, function):
         try:
@@ -182,10 +192,8 @@ def main():
     def busy():
         c = fresh("busy")
         p = prepared(c)
-        lock = c[1] / ".state/.opentax-axi.lock"
-        lock.touch(mode=0o600)
-        expect_refusal(c, lambda: applied(p))
-        lock.unlink()
+        with workspace_lock(c[1]):
+            expect_refusal(c, lambda: applied(p))
 
     def invalid():
         for i, text in enumerate(
@@ -281,6 +289,15 @@ def main():
             and after["meta"]["guard_test_external_drift"]
         )
         write_json(c[0] / "failure-after.json", after)
+        drifted = c[2].read_bytes()
+        expect_code("UNRESOLVED_APPLY", lambda: next_plan(c, "blocked"))
+        expect_code(
+            "UNRELATED_DRIFT", lambda: recover(p["plan"], p["plan_sha256"], restore=sha256(drifted))
+        )
+        accepted = recover(p["plan"], p["plan_sha256"], accept_current=sha256(drifted))
+        assert accepted["status"] == "accepted_unverified" and not accepted["verified"]
+        assert c[2].read_bytes() == drifted
+        next_plan(c, "after")
         c[2].write_bytes(c[3])
 
     def bad_readback():
@@ -374,11 +391,13 @@ def main():
         expect_refusal(c, lambda: apply_plan(copied, p["plan_sha256"]))
         assert equal(parse_json(c[2].read_text()), c[4])
 
-    def noisy_upstream(mode):
-        c = fresh("upstream-" + mode)
+    def next_plan(c, name):
+        return prepare(c[1], args.binary, args.return_id, args.entry_id, c[6], c[0] / name)
+
+    def faulty_wrapper(c, fault):
         wrapper = c[0] / "wrapped-opentax"
         # The controlled wrapper delegates every command to the real executable.
-        # Only the first successful update adds an output/timeout fault.
+        # Only the first successful update adds the fault, after naming its process.
         text = "#!" + sys.executable + "\nimport os,sys,subprocess,time\nfrom pathlib import Path\n"
         text += (
             "args=sys.argv[1:]\ncode=subprocess.call(["
@@ -386,12 +405,16 @@ def main():
             + ",*args])\n"
         )
         text += "if code:raise SystemExit(code)\n"
-        text += 'if args[:2]==["form","update"]:\n rid=args[args.index("--returnId")+1]\n marker=Path(".state/returns")/rid/".guard-fault-once"\n if not marker.exists():\n  marker.touch(mode=0o600)\n'
-        text += (
-            '  while True:os.write(1,b"x"*65536)\n' if mode == "overflow" else "  time.sleep(60)\n"
-        )
+        text += 'if args[:2]==["form","update"]:\n rid=args[args.index("--returnId")+1]\n marker=Path(".state/returns")/rid/".guard-fault-once"\n if not marker.exists():\n  marker.write_text(str(os.getpid()))\n'
+        text += "  " + fault + "\n"
         wrapper.write_text(text)
         wrapper.chmod(0o700)
+        return wrapper
+
+    def noisy_upstream(mode):
+        c = fresh("upstream-" + mode)
+        fault = 'while True:os.write(1,b"x"*65536)' if mode == "overflow" else "time.sleep(60)"
+        wrapper = faulty_wrapper(c, fault)
         p = prepare(c[1], wrapper, args.return_id, args.entry_id, c[6], c[0] / "plan")
         factory = Client
         if mode == "timeout":
@@ -417,6 +440,66 @@ def main():
         assert r["status"] == "failed_rolled_back" and not r["verified"]
         assert r["error"] == ("CLI_OUTPUT_TOO_LARGE" if mode == "overflow" else "CLI_TIMEOUT")
         assert equal(parse_json(c[2].read_text()), c[4])
+
+    def killed_guard():
+        c = fresh("killed-guard")
+        wrapper = faulty_wrapper(c, "time.sleep(60)")
+        p = prepare(c[1], wrapper, args.return_id, args.entry_id, c[6], c[0] / "plan")
+        guard = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve().parent / "opentax-guard"), "apply"]
+            + ["--plan", p["plan"], "--approve", p["plan_sha256"]],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        marker = c[2].parent / ".guard-fault-once"
+        deadline = time.monotonic() + 40
+        while not (marker.exists() and marker.read_text()):
+            assert time.monotonic() < deadline and guard.poll() is None, "No real update seen"
+            time.sleep(0.05)
+        guard.kill()
+        guard.wait()
+        writer = int(marker.read_text())
+        try:
+            # The surviving writer still holds the lock it inherited.
+            expect_code("WORKSPACE_BUSY", lambda: next_plan(c, "busy"))
+            expect_code("WORKSPACE_BUSY", lambda: recover(p["plan"], p["plan_sha256"]))
+        finally:
+            os.kill(writer, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with workspace_lock(c[1]):
+                    break
+            except GuardError:
+                assert time.monotonic() < deadline, "Lock outlived its last holder"
+                time.sleep(0.05)
+        expect_code("UNRESOLVED_APPLY", lambda: next_plan(c, "blocked"))
+        landed = c[2].read_bytes()
+        r = recover(p["plan"], p["plan_sha256"])
+        assert r["status"] == "applied_verified" and c[2].read_bytes() == landed
+        next_plan(c, "after")
+
+    def interrupted_partial_write():
+        c = fresh("interrupted-partial-write")
+        p = prepared(c)
+
+        class Dying(Client):
+            def update(self, rid, eid, fields):
+                partial = {k: v for k, v in fields.items() if k != "employer_name"}
+                assert len(partial) < len(fields)
+                super().update(rid, eid, partial)
+                raise KeyboardInterrupt
+
+        try:
+            applied(p, Dying)
+        except KeyboardInterrupt:
+            pass
+        expect_code("UNRESOLVED_APPLY", lambda: next_plan(c, "blocked"))
+        expect_code("RESTORE_NOT_APPROVED", lambda: recover(p["plan"], p["plan_sha256"]))
+        r = recover(p["plan"], p["plan_sha256"], restore=sha256(c[2].read_bytes()))
+        assert r["status"] == "failed_rolled_back" and not r["verified"]
+        assert equal(parse_json(c[2].read_text()), c[4])
+        next_plan(c, "after")
 
     def missing_target():
         c = fresh("missing-target")
@@ -461,6 +544,8 @@ def main():
         ("overflow-after-real-write", lambda: noisy_upstream("overflow")),
         ("timeout-after-real-write", lambda: noisy_upstream("timeout")),
         ("missing-target-not-recreated", missing_target),
+        ("killed-guard-interlock-and-recovery", killed_guard),
+        ("interrupted-partial-write-restore", interrupted_partial_write),
         ("array-source-erasure-refused", array_field_loss_refused),
         ("typed-receipt-publication", receipt_publication_boundary),
     ]

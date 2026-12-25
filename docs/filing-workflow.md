@@ -63,7 +63,7 @@ Use the [2026-10-16 capability summary](evaluations/2026-10-16-capabilities.md) 
 
 ## 4. Fingerprint an exact draft package
 
-Select relative file names explicitly. The manifest must be stored outside the selected package and the code checkout. The functions read/hash only selected files; they do not generate or export a package.
+Select relative file names explicitly. The manifest must be stored outside the selected package and the code checkout. The functions read/hash only selected files; they do not generate or export a package. A refused command prints the fixed code of the contract that refused it—for example `package_changed`, `package_context_mismatch` or `invalid_rows`; see the [manifest codes](../skills/opentax-package-review-axi/references/manifest-api.md#fixed-error-codes). `FILING_WORKFLOW_CHECK_FAILED` means an untyped local failure such as an existing output file.
 
 ```bash
 python3 "$CHECKOUT/scripts/filing-workflow" package-capture \
@@ -84,4 +84,4 @@ Use the candidate validation/package guides to separate source reconciliation, s
 
 No tax return was prepared, filed, amended or accepted merely by creating this tooling. The useful next step is to populate the derived queue from existing private controls and move one identified material dependency forward—not expand model benchmarks indefinitely.
 
-Live-copy and agent evaluations have not been rerun for this refactor. Prose research remains paused, previous code freezes are invalidated by code changes, and this workflow does not resume it. Development and export privacy rules are in [CONTRIBUTING.md](../CONTRIBUTING.md); local credential screening is bounded and cannot certify absence of tax information. Original software is MIT and original prose/security-policy text is CC BY 4.0, with third-party exceptions preserved in [LICENSING.md](../LICENSING.md). No installation, update, hook or publication is authorized by this guide.
+Live-copy guard checks were last run on synthetic returns on [2026-12-24](evaluations/2026-12-24-guard-interlock.md); agent evaluations have not been rerun since October. Prose research remains paused for any workspace holding taxpayer data, previous code freezes are invalidated by code changes, and this workflow does not resume it. Development and export privacy rules are in [CONTRIBUTING.md](../CONTRIBUTING.md); local credential screening is bounded and cannot certify absence of tax information. Original software is MIT and original prose/security-policy text is CC BY 4.0, with third-party exceptions preserved in [LICENSING.md](../LICENSING.md). No installation, update, hook or publication is authorized by this guide.

@@ -1,8 +1,8 @@
 # Observe and review operational prose
 
-## Status: paused
+## Status: paused for taxpayer data
 
-This is guidance for a separately authorized future review, not an instruction to resume collection or inference. The optional checkout launcher delegates to `opentax_axi/prose_cli.py`; research is not a dependency of guard or filing commands. Code changes invalidate earlier study freezes. Existing packets/runs cannot establish acceptance of changed code; no automatic refreeze, holdout reuse or study resumption is implied. Live-copy and agent evaluations have not been rerun for this refactor.
+The study may run on a workspace created by the synthetic pipeline when the owner asks for it; see [authorization](../specs/prose-trust.md#authorization). For any other workspace this is guidance for a separately authorized future review, not an instruction to resume collection or inference. The optional checkout launcher delegates to `opentax_axi/prose_cli.py`; research is not a dependency of guard or filing commands. Code changes invalidate earlier study freezes. Existing packets/runs cannot establish acceptance of changed code; no automatic refreeze, holdout reuse or study resumption is implied. Live-copy guard checks were last run on synthetic returns on [2026-12-24](evaluations/2026-12-24-guard-interlock.md); agent evaluations have not been rerun since October.
 
 Development uses generic synthetic fixtures only. Do not create fixtures from private reports or operational evidence. See [architecture](architecture.md), [the study contract](../specs/prose-trust.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
 
@@ -16,6 +16,7 @@ The observer is a metadata-only auto-refreshing page. Raw reports and evidence l
 
 1. Watch the current stage and attempts recorded. The target is 12 baseline, 12 paired development and 12 separate holdout attempts.
 2. Treat incomplete/harness errors separately from prose failures; neither is a pass. Previous aborted studies and their provenance remain retained, not erased.
+   A **blocked** stage means an integrity or mid-operation failure. It is final for that run: collection, inference, guidance freeze and review import are refused with `STUDY_BLOCKED`, while `status` still reports it. Continuing means a new run. A refused request, such as an out-of-order phase, an unreadable review file or a second guidance freeze (`GUIDANCE_ALREADY_FROZEN`), reports its own code and does not block the run.
 3. A privacy screen flag is a candidate match, not a semantic verdict. No flags is not a privacy guarantee.
 4. Expect “trust not established” until independent judgments exist. No unreviewed accuracy percentage should appear.
 5. Keep questions generic. Do not paste taxpayer text, raw model reports or private evidence into chat, issues or hosted artifact sharing. The observer is metadata-only; the private review board may contain sensitive evidence.
@@ -56,7 +57,9 @@ python3 "$CHECKOUT/scripts/prose-study" reviews --run "$PRIVATE_STUDY_DIR" --fil
 
 `CHECKOUT` is the absolute path of the reviewed checkout; the launcher works from another current directory without installation or `PYTHONPATH`. These commands document the review mechanism, not approval to operate on a paused or invalidated study. Keep artifacts outside source documents and code.
 
-The importer rejects stale evidence/task/response hashes, unknown references, incomplete candidate sets, duplicate judgments and invalid flags. It never silently overwrites a prior judgment. Export edits before the first import; if an imported decision needs correction, ask for an explicit versioned adjudication workflow rather than deleting evidence.
+The importer rejects stale evidence/task/response hashes, unknown references, incomplete candidate sets, duplicate judgments and invalid flags. It never silently overwrites a prior judgment. A rejected or unreadable judgments file is refused with a fixed code (`REVIEWS_REJECTED`, `REVIEW_FILE_UNREADABLE` or `REVIEW_ARRAY_REQUIRED`); nothing is imported and the run stays usable. Export edits before the first import; if an imported decision needs correction, ask for an explicit versioned adjudication workflow rather than deleting evidence.
+
+The observer's pending-review counter is the number of complete responses with no imported judgment. Each import lowers it, and the stage reads **reviewed** once it reaches zero.
 
 ## Interpret the trust card
 

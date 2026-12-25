@@ -36,6 +36,25 @@ class ClientTests(unittest.TestCase):
         self.assertIn(str(self.root / ".state/returns" / rid), profile)
         self.assertEqual(profile.count("(allow file-write*"), 1)
 
+    def test_only_the_update_writer_inherits_the_workspace_lock(self):
+        client = Client("/usr/bin/true", self.root, self.root / "locked-logs", writer_lock=7)
+        with patch(
+            "opentax_axi.client.run_bounded", return_value=RunResult(0, b"opentax 2.0.14\n", b"")
+        ) as run:
+            client.version()
+            client.update("11111111-1111-4111-8111-111111111111", "sample_01", {"amount": 2})
+        self.assertEqual([call.kwargs["keep_fds"] for call in run.call_args_list], [(), (7,)])
+
+    def test_retry_appends_to_logs_left_by_a_refused_attempt(self):
+        with patch(
+            "opentax_axi.client.run_bounded", return_value=RunResult(0, b"opentax 2.0.14\n", b"")
+        ):
+            self.client.version()
+            Client("/usr/bin/true", self.root, self.root / "logs").version()
+        self.assertEqual(
+            sorted(path.name for path in (self.root / "logs").iterdir()), ["001.json", "002.json"]
+        )
+
     def test_cli_failure_sanitized(self):
         with patch(
             "opentax_axi.client.run_bounded", return_value=RunResult(1, b"", b"PRIVATE_VALUE")

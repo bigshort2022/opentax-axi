@@ -1,5 +1,6 @@
 """Finite, proxy-free, redirect-denied inference to an explicit IPv4 loopback API."""
 
+import http.client
 import json
 import time
 import urllib.error
@@ -10,6 +11,13 @@ import urllib.request
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise urllib.error.HTTPError(args[0].full_url, 302, "REDIRECT_REFUSED", None, None)
+
+
+class LoopbackSource(urllib.request.HTTPHandler):
+    """Bind the client socket to IPv4 loopback so the request cannot leave the host."""
+
+    def http_open(self, req):
+        return self.do_open(http.client.HTTPConnection, req, source_address=("127.0.0.1", 0))
 
 
 def chat(endpoint, model, messages, *, max_tokens=512, timeout=120):
@@ -42,7 +50,9 @@ def chat(endpoint, model, messages, *, max_tokens=512, timeout=120):
     started = time.monotonic()
     result = {"status": "harness_error", "raw_text": "", "finish_reason": None, "error_code": None}
     try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect(), LoopbackSource()
+        )
         request = urllib.request.Request(
             endpoint, data=body, headers={"Content-Type": "application/json"}
         )

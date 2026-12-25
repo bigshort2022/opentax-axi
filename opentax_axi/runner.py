@@ -62,9 +62,10 @@ def _finish(process, fault):
     return fault
 
 
-def run_bounded(argv, *, cwd, timeout=45, max_output=16 * 1024 * 1024):
+def run_bounded(argv, *, cwd, timeout=45, max_output=16 * 1024 * 1024, keep_fds=()):
     """Read at most limit+1 bytes per stream, then stop the owned process group.
 
+    Only `keep_fds` descriptors are inherited; a lock among them outlives this process.
     A cleanup-uncertain outcome must never trigger automatic rollback by the caller.
     The selected upstream binary is trusted not to escape its process group/sandbox.
     """
@@ -78,6 +79,7 @@ def run_bounded(argv, *, cwd, timeout=45, max_output=16 * 1024 * 1024):
         stderr=subprocess.PIPE,
         bufsize=0,
         start_new_session=True,
+        pass_fds=keep_fds,
     )
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     selector = None
