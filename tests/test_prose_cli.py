@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from opentax_axi.storage import write_json
+from opentax_axi import prose_study as study
+from opentax_axi.storage import write_exclusive, write_json
 
 
 class ProseCLITests(unittest.TestCase):
@@ -53,14 +54,14 @@ class ProseCLITests(unittest.TestCase):
         self.assertFalse(run.exists())
         self.assertEqual(list(self.directory.iterdir()), [])
 
-    def configured_run(self):
+    def configured_run(self, stage="planned", phase="baseline"):
         run = self.directory / "PRIVATE_SENTINEL-run"
         observer = self.directory / "observer"
         run.mkdir(mode=0o700)
         observer.mkdir(mode=0o700)
         write_json(run / "config.json", {"synthetic": "PRIVATE_SENTINEL-config"})
         write_json(run / "observer.json", {"directory": str(observer)})
-        write_json(run / "status.json", {"stage": "planned", "phase": "baseline"})
+        write_json(run / "status.json", {"stage": stage, "phase": phase})
         return run, observer
 
     def assert_blocked(self, run, observer):
@@ -102,6 +103,72 @@ class ProseCLITests(unittest.TestCase):
         self.assertEqual(guidance.read_bytes(), b"PRIVATE_SENTINEL synthetic reporting guidance\n")
         self.assertFalse((run / "candidate-guidance.txt").exists())
         self.assertFalse((run / "guidance-freeze.json").exists())
+
+    def test_integrity_failure_keeps_the_recorded_phase(self):
+        run, observer = self.configured_run(phase="development")
+        write_json(
+            run / "input-freeze.json",
+            {"run_id": run.name, "code": {}, "files": {}},
+        )
+        write_json(run / "baseline.complete.json", {})
+        guidance = self.directory / "PRIVATE_SENTINEL-guidance.txt"
+        guidance.write_bytes(b"PRIVATE_SENTINEL synthetic reporting guidance\n")
+        result = self.run_cli("freeze", "--run", str(run), "--guidance", str(guidance))
+        self.assert_private_error(result, 1, "STUDY_FAILED")
+        state = json.loads((run / "status.json").read_text())
+        self.assertEqual(state["stage"], "blocked")
+        self.assertEqual(state["phase"], "development")
+        page = (observer / "index.html").read_text()
+        self.assertIn("Now: blocked", page)
+        self.assertIn("Phase: development", page)
+        self.assertNotIn("PRIVATE_SENTINEL", page)
+        self.assertFalse((run / "candidate-guidance.txt").exists())
+
+    def assert_refused(self, run, observer, code, *args):
+        before = (run / "status.json").read_bytes()
+        self.assert_private_error(self.run_cli(*args, "--run", str(run)), 1, code)
+        self.assertEqual((run / "status.json").read_bytes(), before)
+        self.assertFalse((observer / "index.html").exists())
+
+    def test_out_of_order_phase_is_refused_and_run_stays_usable(self):
+        run, observer = self.configured_run()
+        self.assert_refused(run, observer, "BASELINE_REQUIRED", "run", "--phase", "development")
+        self.assertFalse((run / "development.started.json").exists())
+
+    def test_missing_review_file_is_refused_and_run_stays_usable(self):
+        run, observer = self.configured_run()
+        missing = self.directory / "PRIVATE_SENTINEL-missing-judgments.json"
+        self.assert_refused(
+            run, observer, "REVIEW_FILE_UNREADABLE", "reviews", "--file", str(missing)
+        )
+        self.assertFalse((run / "reviews").exists())
+
+    def test_repeated_guidance_freeze_is_refused_and_keeps_frozen_guidance(self):
+        run, observer = self.configured_run()
+        write_json(run / "packets.json", [])
+        write_exclusive(run / "baseline-guidance.txt", b"synthetic baseline guidance\n")
+        study.freeze_inputs(run)
+        write_json(run / "baseline.complete.json", {})
+        write_exclusive(run / "candidate-guidance.txt", b"synthetic frozen guidance\n")
+        write_json(run / "guidance-freeze.json", {"holdout_opened": False})
+        names = ("candidate-guidance.txt", "guidance-freeze.json")
+        frozen = [(run / name).read_bytes() for name in names]
+        guidance = self.directory / "PRIVATE_SENTINEL-guidance.txt"
+        guidance.write_bytes(b"PRIVATE_SENTINEL synthetic replacement guidance\n")
+        self.assert_refused(
+            run, observer, "GUIDANCE_ALREADY_FROZEN", "freeze", "--guidance", str(guidance)
+        )
+        self.assertEqual([(run / name).read_bytes() for name in names], frozen)
+
+    def test_blocked_run_refuses_inference(self):
+        run, observer = self.configured_run(stage="blocked")
+        self.assert_refused(run, observer, "STUDY_BLOCKED", "run", "--phase", "baseline")
+        self.assertFalse((run / "baseline.started.json").exists())
+        self.assertFalse((run / "episodes").exists())
+        result = self.run_cli("status", "--run", str(run))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("stage: blocked", result.stdout)
+        self.assertNotIn("PRIVATE_SENTINEL", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

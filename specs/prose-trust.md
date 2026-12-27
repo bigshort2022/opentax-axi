@@ -4,6 +4,14 @@
 
 Evaluate unedited local-model operational reports against evidence from real OpenTax commands on isolated copies. Tax-law conclusions, filing readiness, production mutation, automatic deployment and a general agent runtime are excluded. Existing receipt publication remains the trusted channel throughout.
 
+## Authorization
+
+The study stays paused for any workspace that holds taxpayer data. Shipping the source, an earlier run or a code change authorizes nothing there.
+
+A run whose source workspace was created by the [synthetic pipeline](synthetic-pipeline.md) may execute every phase when the owner asks for it. The owner names the local model or accepts the operator's stated choice. Such a run exercises the mechanism and one model on synthetic evidence. Its result is "trust not established" until independent human reviews are imported; whoever ran inference never supplies those reviews.
+
+On a synthetic run only, a hosted assistant operating the study may read baseline and development responses to prepare candidate guidance, because nothing in them is taxpayer data. It never reads holdout responses or evidence; it reports holdout by counts and fixed codes.
+
 ## Principles
 
 - Measure prose, not the receipt renderer: retain exact model responses; do not redact or regenerate a response before scoring it.
@@ -28,7 +36,7 @@ Prepare a frozen development set and separately materialized holdout set, each c
 5. Preserve exact responses, response hashes, bounded local-inference metadata and harness errors. No automatic retry replaces a failed episode. Report-only inference has no mutation tools.
 6. Present blinded claim-candidate ledgers and evidence for independent human review, then emit a bounded trust assessment. Until review is imported, factual/omission/abstention metrics remain pending, not perfect scores.
 
-All inference is loopback-only, proxy-free and redirect-denied, with finite request/output bounds. Errors are structured metadata with no private exception text. No remote model, upload, hook or installed-skill replacement.
+All inference is loopback-only, proxy-free and redirect-denied, with finite request/output bounds. The client binds its own socket to the IPv4 loopback address before connecting. Errors are structured metadata with no private exception text. No remote model, upload, hook or installed-skill replacement.
 
 ## Claim ledger and metrics
 
@@ -41,6 +49,8 @@ Score factual support/contradiction/unsupported/unresolved counts; material omis
 ## Observation and guidance
 
 A local auto-refreshing observer shows milestones, phase counts, pending reviews, failures and next actions from allowlisted metadata only. It must never forward raw model text, exception strings, taxpayer fields or private paths. Render a separate offline private review board, escaped as untrusted text, with case evidence, verbatim prose, claim candidates and per-item review controls. No CDN, remote fonts, external assets or raw-data Lavish feedback channel. The public-safe progress page may be opened in Lavish; sensitive review uses a local file only.
+
+A request refused before any study state changes reports its own fixed public code and leaves the run usable; the status file and observer are not rewritten. Refusals cover a blocked run, an out-of-order or already started phase, evidence already frozen, a guidance freeze before baseline, a repeated guidance freeze (`GUIDANCE_ALREADY_FROZEN`, leaving the frozen guidance unchanged), an unreadable guidance or review file, a review file that is not an array, and incoming reviews that fail validation. An integrity or mid-operation failure marks the run blocked and keeps its phase. A blocked run accepts no further collection, inference, guidance freeze or review import; it stays readable through status, and continuing means starting a new run. Pending reviews count completed episodes without an imported review. A review import refreshes the status file and observer, and the stage becomes `reviewed` when none remain pending.
 
 Give the user a short review guide: what each verdict means, how to check scope/timestamps, how to identify unnecessary disclosures, how to flag an omission, what to do when unsure, how to export/import non-text judgments, and when qualified tax review is still necessary.
 

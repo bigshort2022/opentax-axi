@@ -1,5 +1,6 @@
 """Restrictive artifact I/O and cooperative process exclusion."""
 
+import fcntl
 import os
 import stat
 import uuid
@@ -16,10 +17,46 @@ def reject_code_location(path, error_code):
         raise GuardError(error_code)
 
 
-def regular_bytes(path, private=False, limit=MAX_JSON_BYTES):
+def trusted_path(path):
+    """Canonical absolute path that follows only root-installed symlink components.
+
+    macOS reaches /tmp, /var and /etc through root-owned links in a root-owned
+    directory; those resolve. A link anyone else could have planted is refused.
+    """
     path = Path(path).absolute()
-    if path != path.resolve():
-        raise GuardError("SYMLINK_PATH")
+    current = Path(path.anchor)
+    pending = list(reversed(path.parts[1:]))
+    hops = 0
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            current = current.parent
+            continue
+        step = current / part
+        try:
+            info = step.lstat()
+        except FileNotFoundError:
+            current = step  # Not yet created, so not a link.
+            continue
+        if not stat.S_ISLNK(info.st_mode):
+            current = step
+            continue
+        hops += 1
+        holder = current.stat()
+        # A root-owned link can be hard-linked into a writable directory; require both.
+        if info.st_uid != 0 or holder.st_uid != 0 or holder.st_mode & 0o022 or hops > 32:
+            raise GuardError("SYMLINK_PATH")
+        target = Path(os.readlink(step))
+        if target.is_absolute():
+            current = Path(target.anchor)
+            pending.extend(reversed(target.parts[1:]))
+        else:
+            pending.extend(reversed(target.parts))
+    return current
+
+
+def regular_bytes(path, private=False, limit=MAX_JSON_BYTES):
+    path = trusted_path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
@@ -47,9 +84,7 @@ def sync_directory(path):
 
 
 def private_directory(path, create=False):
-    path = Path(path).absolute()
-    if path != path.resolve():
-        raise GuardError("SYMLINK_PATH")
+    path = trusted_path(path)
     if create:
         path.mkdir(mode=0o700, parents=True, exist_ok=False)
         sync_directory(path.parent)
@@ -114,23 +149,27 @@ def binary_identity(binary):
 
 @contextmanager
 def workspace_lock(workspace):
+    """Hold the cooperative writer lock; yields the descriptor an upstream writer inherits.
+
+    The kernel releases it when the last holder exits: a killed guard leaves no stale
+    lock, and a surviving writer keeps the workspace busy. The file is never removed,
+    because unlinking it would let a new guard lock a different file than a survivor.
+    """
     directory = Path(workspace) / ".state"
     if directory != directory.resolve(strict=True):
         raise GuardError("SYMLINK_STATE")
-    path = directory / ".opentax-axi.lock"
+    fd = os.open(directory / ".opentax-axi.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError as exc:
-        raise GuardError("WORKSPACE_BUSY") from exc
-    mine = os.fstat(fd)
-    try:
-        os.write(fd, str(os.getpid()).encode())
-        yield
-    finally:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise GuardError("UNSAFE_FILE")
         try:
-            current = path.lstat()
-            if (current.st_dev, current.st_ino) == (mine.st_dev, mine.st_ino):
-                path.unlink()
-        except FileNotFoundError:
-            pass
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise GuardError("WORKSPACE_BUSY") from exc
+        # Earlier guard versions recorded a PID and relied on the file's existence.
+        if info.st_size:
+            raise GuardError("STALE_LOCK_REQUIRES_RECOVERY")
+        yield fd
+    finally:
         os.close(fd)

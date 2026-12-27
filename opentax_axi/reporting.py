@@ -12,7 +12,10 @@ FLAGS = {
     "failed_unchanged": (False, True),
     "recovery_required": (False, False),
     "in_progress": (False, False),
+    "accepted_unverified": (False, False),
 }
+# The outcome in the return state is not established; new guard work must stop.
+UNRESOLVED = ("recovery_required", "in_progress")
 
 
 def public_receipt(receipt, expected_hash):

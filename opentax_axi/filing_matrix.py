@@ -22,6 +22,8 @@ A review candidate is only a preparation milestone, never filing permission.
 
 import re
 
+from .contracts import PublicCodeError
+
 _ROW_KEYS = {
     "tax_year",
     "jurisdiction",
@@ -83,7 +85,7 @@ def _refs(value):
 
 def _require(condition, code):
     if not condition:
-        raise ValueError(code)
+        raise PublicCodeError(code)
 
 
 def _key(row):

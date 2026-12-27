@@ -261,7 +261,8 @@ with tempfile.TemporaryDirectory(prefix="opentax-synthetic-release-") as tempora
     run("package-capture", *context, "--file", "synthetic.txt", "--output", manifest)
     assert "selected_bytes_and_context_match" in run("package-verify", *context, "--manifest", manifest)
     selected.write_text("Changed synthetic bytes.\n")
-    assert "FILING_WORKFLOW_CHECK_FAILED" in run("package-verify", *context, "--manifest", manifest, expected=1)
+    # Updated after closeout: the command now names the reason.
+    assert "package_changed" in run("package-verify", *context, "--manifest", manifest, expected=1)
 print("Synthetic release smoke passed; temporary artifacts removed.")
 PY
 ```

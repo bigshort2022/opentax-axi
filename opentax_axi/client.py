@@ -4,35 +4,36 @@ import json
 import re
 from pathlib import Path
 
-from .contracts import MAX_JSON_BYTES, GuardError, canonical, parse_json
+from .contracts import MAX_JSON_BYTES, GuardError, canonical, identifier, parse_json
 from .runner import run_bounded
 from .storage import private_directory, write_json
 
 
 class Client:
-    def __init__(self, binary, workspace, logs):
+    def __init__(self, binary, workspace, logs, writer_lock=None):
         self.binary, self.workspace = str(binary), str(workspace)
-        self.logs = private_directory(logs, create=True)
-        self.sequence = 0
+        self.writer_lock = writer_lock
+        logs = Path(logs)
+        # A refused or interrupted attempt leaves its logs; a retry appends after them.
+        self.logs = private_directory(logs, create=not logs.exists())
+        self.sequence = sum(1 for _ in self.logs.iterdir())
 
-    def call(self, args):
+    def call(self, args, writable=(), keep_fds=()):
+        """Run one upstream command with no network and writes only under `writable`."""
         self.sequence += 1
         if not Path("/usr/bin/sandbox-exec").is_file():
             raise GuardError("ISOLATION_UNAVAILABLE")
         profile = "(version 1) (allow default) (deny network*) (deny file-write*)"
-        if args[:2] == ["form", "update"]:
-            from .contracts import identifier
-
-            rid = identifier(args[args.index("--returnId") + 1], True)
-            selected = str(Path(self.workspace) / ".state" / "returns" / rid)
+        for path in writable:
             profile += (
-                " (allow file-write* (subpath " + json.dumps(selected, ensure_ascii=False) + "))"
+                " (allow file-write* (subpath " + json.dumps(str(path), ensure_ascii=False) + "))"
             )
         result = run_bounded(
             ["/usr/bin/sandbox-exec", "-p", profile, self.binary, *args],
             cwd=self.workspace,
             timeout=45,
             max_output=MAX_JSON_BYTES,
+            keep_fds=keep_fds,
         )
         process_error = GuardError(result.fault) if result.fault else None
         try:
@@ -71,4 +72,10 @@ class Client:
         return parse_json(self.call(["node", "inspect", "--node_type", node, "--json"]))
 
     def update(self, rid, eid, fields):
-        self.call(["form", "update", "--returnId", rid, "--entryId", eid, canonical(fields)])
+        selected = Path(self.workspace) / ".state" / "returns" / identifier(rid, True)
+        # The writer inherits the workspace lock, so the lock outlives a killed guard.
+        self.call(
+            ["form", "update", "--returnId", rid, "--entryId", eid, canonical(fields)],
+            writable=[selected],
+            keep_fds=() if self.writer_lock is None else (self.writer_lock,),
+        )

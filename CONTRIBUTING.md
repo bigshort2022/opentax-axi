@@ -16,7 +16,7 @@ Changing code invalidates previous research freezes; it does not authorize resum
 
 Use generic, demonstrably synthetic fixtures in isolated temporary directories. Do not read/copy a real OpenTax workspace, real document or private operational artifact to make a fixture. Do not use taxpayer names, identifiers, financial facts, private paths, raw CLI/model logs or screenshots of private workspaces in source, tests, issues, pull requests or review attachments. Realistic-looking synthetic identifiers require explicit provenance and narrowly scoped review exceptions, never a blanket exemption for tests.
 
-The guarded upstream contract remains macOS `/usr/bin/sandbox-exec` and OpenTax **2.0.14**, with explicit workspace/executable/return/entry context. Do not download or upgrade upstream to make a test pass. Guard locks are cooperative and the upstream store has no transactional CAS: no concurrent raw writers or code/executable changes during an operation. Never suppress uncertainty, overwrite unrelated drift, delete approval records or infer recovery permission from a failed command.
+The guarded upstream contract remains macOS `/usr/bin/sandbox-exec` and a supported OpenTax version (**2.0.14** or **2.7.0**), with explicit workspace/executable/return/entry context. Do not download or upgrade upstream to make a test pass. Guard locks are cooperative and the upstream store has no transactional CAS: no concurrent raw writers or code/executable changes during an operation. Never suppress uncertainty, overwrite unrelated drift, delete approval records or infer recovery permission from a failed command.
 
 ## Local verification commands
 
@@ -24,11 +24,11 @@ Run from the checkout root in a separately authorized verification step:
 
 ```bash
 python3 -W error::ResourceWarning -m unittest discover -s tests -v
-ruff check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
-ruff format --check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study
+ruff check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
+ruff format --check opentax_axi tests scripts/opentax-guard scripts/live-guard-check scripts/filing-workflow scripts/prose-study scripts/synthetic-pipeline
 ```
 
-All four extensionless scripts are listed deliberately. ResourceWarnings are errors. Ruff is an optional development tool, not a runtime dependency; installation/updates require approval. Do not substitute a narrower passing command for the agreed scope. Report exact commands, observed results and unperformed checks; these examples are not test evidence.
+All five extensionless scripts are listed deliberately. ResourceWarnings are errors. Ruff is an optional development tool, not a runtime dependency; installation/updates require approval. Do not substitute a narrower passing command for the agreed scope. Report exact commands, observed results and unperformed checks; these examples are not test evidence.
 
 Entrypoints also support absolute-path execution from another current directory without installation or `PYTHONPATH`:
 
@@ -36,10 +36,11 @@ Entrypoints also support absolute-path execution from another current directory 
 python3 "$CHECKOUT/scripts/opentax-guard" --help
 python3 "$CHECKOUT/scripts/filing-workflow" --help
 python3 "$CHECKOUT/scripts/prose-study" --help
+python3 "$CHECKOUT/scripts/synthetic-pipeline" --help
 python3 "$CHECKOUT/scripts/live-guard-check" --help
 ```
 
-Help/capability surfaces and synthetic tests do not replace authorized live-copy/agent evaluations. Those evaluations have not been rerun for this refactor; no historical A grade or count certifies changed code.
+Help/capability surfaces and synthetic tests do not replace authorized live-copy/agent evaluations. Live-copy checks were last run on [2026-12-24](docs/evaluations/2026-12-24-guard-interlock.md), on synthetic returns; agent evaluations have not been rerun since October. No historical A grade or count certifies changed code.
 
 ## Privacy and publication review
 

@@ -39,7 +39,7 @@ Add candidate `opentax-validation-axi` and `opentax-package-review-axi` guides d
 
 ## Convergence and observation (controller)
 
-After isolated components pass, integrate a read-only `scripts/filing-workflow` entrypoint and private local dashboard. Present years, decisions, material blockers, documented residuals and next actions. Do not forward taxpayer prose/paths to shared logs. Capability coverage is not personal filing readiness. Keep arbitrary private file contents local, disallow artifacts in production/code, preserve existing guard tests. A public-safe team observer shows role/status/test counts only. Parent controller handles real private data separately; implementation agents get generic fixtures only.
+After isolated components pass, integrate a read-only `scripts/filing-workflow` entrypoint and private local dashboard. Present years, decisions, material blockers, documented residuals and next actions. Do not forward taxpayer prose/paths to shared logs. Capability coverage is not personal filing readiness. Keep arbitrary private file contents local, disallow artifacts in production/code, preserve existing guard tests. A public-safe team observer shows role/status/test counts only. A failed command reports the fixed nonprivate code of the matrix, package or private-file contract that refused it, so a changed package is distinguishable from an unreadable one; only untyped local failures collapse to `FILING_WORKFLOW_CHECK_FAILED`. No supplied value, path or raw exception text is emitted. Parent controller handles real private data separately; implementation agents get generic fixtures only.
 
 ## Stopping rule
 

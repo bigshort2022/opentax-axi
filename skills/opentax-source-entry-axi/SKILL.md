@@ -23,7 +23,7 @@ Use the verified `opentax-guard` helper. If unavailable or incompatible, stop be
 1. Reconcile first. If every sourced field already matches, **make no write**.
 2. Save a private patch JSON containing only explicitly authorized existing field changes. No nulls, envelope keys, deletion or inferred defaults. The patch is input to the guard, **not** to OpenTax.
 3. Prepare and review the full private plan, before snapshot and changed fields. Obtain exact-plan authorization; test-copy permission is not production permission.
-4. Apply that exact plan hash. Check actual status and receipt. Only `applied_verified`/`noop_verified` establish the requested mechanical outcome. `failed_rolled_back` is a failed operation with verified recovery—not success. `recovery_required` or interruption means stop and retain evidence.
+4. Apply that exact plan hash. Check actual status and receipt. Only `applied_verified`/`noop_verified` establish the requested mechanical outcome. `failed_rolled_back` is a failed operation with verified recovery—not success. `recovery_required`, `UNRESOLVED_APPLY` or interruption means stop and retain evidence; `opentax-guard recover` settles it, and its `--restore` and `--accept-current` options need the owner's explicit approval.
 5. Recompute and validate separately; a successful guarded write does not establish filing readiness.
 
 See [guard usage and recovery](references/guard.md). New/absent fields, array-row changes and new entries are outside this helper's coverage: stop for a separately approved, independently verified workflow rather than falling back to raw writes. Never delete a valid form to quiet errors.

@@ -1,12 +1,13 @@
 """Full-object prepared updates with exact whole-return verification."""
 
 import copy
+import re
 import uuid
 from pathlib import Path
 
 from .client import Client
 from .contracts import (
-    SUPPORTED_VERSION,
+    SUPPORTED_VERSIONS,
     GuardError,
     candidate_fields,
     equal,
@@ -17,6 +18,7 @@ from .contracts import (
     sha256,
     validate_plan,
 )
+from .reporting import UNRESOLVED, public_receipt
 from .storage import (
     binary_identity,
     private_directory,
@@ -28,6 +30,30 @@ from .storage import (
     write_exclusive,
     write_json,
 )
+
+
+def ledger_path(workspace):
+    return workspace / ".state" / ".opentax-axi" / "consumed"
+
+
+def is_settled(record):
+    """Whether one ledger record establishes its outcome; unreadable means it does not."""
+    try:
+        value = parse_json(regular_bytes(record, private=True).decode("utf-8"))
+        return public_receipt(value, record.stem)["status"] not in UNRESOLVED
+    except (GuardError, OSError, UnicodeError):
+        return False
+
+
+def require_settled(workspace):
+    ledger = ledger_path(workspace)
+    if not ledger.exists() and not ledger.is_symlink():
+        return
+    for record in sorted(private_directory(ledger).iterdir()):
+        # Hidden names are replace_json's temporaries; the record they replace remains.
+        if not record.name.startswith(".") and not is_settled(record):
+            digest = record.stem if re.fullmatch("[a-f0-9]{64}", record.stem) else None
+            raise GuardError("UNRESOLVED_APPLY", plan_sha256=digest)
 
 
 def checked_forms(client, rid, state):
@@ -47,16 +73,17 @@ def prepare(
     binary, fingerprint = binary_identity(binary)
     patch = parse_json(regular_bytes(patch_file, private=True, limit=1024 * 1024).decode("utf-8"))
     reject_code_location(artifacts, "ARTIFACTS_IN_CODE_TREE")
-    directory = private_directory(artifacts, create=True)
-    with workspace_lock(workspace):
+    with workspace_lock(workspace) as lock:
+        require_settled(workspace)
+        directory = private_directory(artifacts, create=True)
         before_raw = regular_bytes(path).decode("utf-8")
         before = parse_json(before_raw)
         forms_from_state(before)  # Validate storage shape before accessing metadata.
         if before["meta"].get("returnId") != rid:
             raise GuardError("WRONG_RETURN_CONTEXT")
-        client = client_factory(binary, workspace, directory / "prepare-commands")
+        client = client_factory(binary, workspace, directory / "prepare-commands", lock)
         version = client.version()
-        if version != SUPPORTED_VERSION:
+        if version not in SUPPORTED_VERSIONS:
             raise GuardError("UNSUPPORTED_VERSION")
         forms = checked_forms(client, rid, before)
         entries = [f for f in forms if f["id"] == eid]
@@ -119,16 +146,18 @@ def same_non_target(before, current, node, eid):
         return False
 
 
-def apply_plan(plan_file, approval, *, client_factory=Client):
+def approved_plan(plan_file, approval):
+    """The private artifact directory and content of the exact approved plan."""
     plan_file = Path(plan_file).absolute()
     reject_code_location(plan_file.parent, "ARTIFACTS_IN_CODE_TREE")
     directory = private_directory(plan_file.parent)
     raw = regular_bytes(plan_file, private=True)
     if sha256(raw) != approval:
         raise GuardError("APPROVAL_MISMATCH")
-    plan = parse_json(raw.decode("utf-8"))
-    before, expected, original = validate_plan(plan)
-    workspace = Path(plan["workspace"]).resolve(strict=True)
+    return directory, parse_json(raw.decode("utf-8"))
+
+
+def bound_binary(plan, workspace):
     binary, fingerprint = binary_identity(plan["binary"])
     if (
         str(workspace) != plan["workspace"]
@@ -136,23 +165,40 @@ def apply_plan(plan_file, approval, *, client_factory=Client):
         or fingerprint != plan["binary_sha256"]
     ):
         raise GuardError("CONTEXT_OR_EXECUTABLE_CHANGED")
+    return binary
+
+
+def restore_original(client, plan, path, before, original):
+    """Write the complete original entry once and verify the entire original return."""
+    client.update(plan["return_id"], plan["entry_id"], original)
+    if not equal(parse_json(regular_bytes(path).decode("utf-8")), before):
+        raise GuardError("ROLLBACK_STATE_MISMATCH")
+    checked_forms(client, plan["return_id"], before)
+    if not equal(parse_json(regular_bytes(path).decode("utf-8")), before):
+        raise GuardError("ROLLBACK_STATE_CHANGED")
+
+
+def apply_plan(plan_file, approval, *, client_factory=Client):
+    directory, plan = approved_plan(plan_file, approval)
+    before, expected, original = validate_plan(plan)
+    workspace = Path(plan["workspace"]).resolve(strict=True)
+    binary = bound_binary(plan, workspace)
     path = state_path(workspace, plan["return_id"])
     reject_code_location(path, "WORKSPACE_IN_CODE_TREE")
     receipt_path = directory / "receipt.json"
-    with workspace_lock(workspace):
+    with workspace_lock(workspace) as lock:
+        require_settled(workspace)
         if receipt_path.exists() or receipt_path.is_symlink():
             raise GuardError("PLAN_ALREADY_CONSUMED")
-        ledger_root = workspace / ".state" / ".opentax-axi"
-        private_directory(ledger_root, create=not ledger_root.exists())
-        ledger = private_directory(
-            ledger_root / "consumed", create=not (ledger_root / "consumed").exists()
-        )
+        ledger = ledger_path(workspace)
+        private_directory(ledger.parent, create=not ledger.parent.exists())
+        private_directory(ledger, create=not ledger.exists())
         consumed_path = ledger / (approval + ".json")
         if consumed_path.exists() or consumed_path.is_symlink():
             raise GuardError("PLAN_ALREADY_CONSUMED")
         if sha256(regular_bytes(path)) != plan["before_sha256"]:
             raise GuardError("STALE_PLAN")
-        client = client_factory(binary, workspace, directory / "apply-commands")
+        client = client_factory(binary, workspace, directory / "apply-commands", lock)
         if client.version() != plan["version"]:
             raise GuardError("VERSION_CHANGED")
         checked_forms(client, plan["return_id"], before)
@@ -196,15 +242,83 @@ def apply_plan(plan_file, approval, *, client_factory=Client):
                     checked_forms(client, plan["return_id"], before)
                     receipt.update(status="failed_unchanged", rollback_verified=True)
                 elif same_non_target(before, current, plan["node_type"], plan["entry_id"]):
-                    client.update(plan["return_id"], plan["entry_id"], original)
-                    if not equal(parse_json(regular_bytes(path).decode("utf-8")), before):
-                        raise GuardError("ROLLBACK_STATE_MISMATCH")
-                    checked_forms(client, plan["return_id"], before)
-                    if not equal(parse_json(regular_bytes(path).decode("utf-8")), before):
-                        raise GuardError("ROLLBACK_STATE_CHANGED")
+                    restore_original(client, plan, path, before, original)
                     receipt.update(status="failed_rolled_back", rollback_verified=True)
             except (GuardError, OSError, UnicodeError):
                 receipt["status"] = "recovery_required"
         replace_json(receipt_path, receipt)
         replace_json(consumed_path, receipt)
+        return receipt
+
+
+def keep_replaced_state(directory, raw):
+    """Private copy of a state about to be overwritten; it may hold a later edit."""
+    kept = directory / ("replaced-" + sha256(raw) + ".return.json")
+    if kept.exists():
+        if regular_bytes(kept, private=True) == raw:
+            return
+        kept.unlink()  # Cut short by an interrupted recovery.
+    write_exclusive(kept, raw)
+
+
+def recover(plan_file, approval, *, restore=None, accept_current=None, client_factory=Client):
+    """Settle one unresolved apply from the stored state, never from its own receipt.
+
+    Both options are the SHA-256 of state bytes the owner reviewed. `restore` approves
+    replacing them with the original entry; `accept_current` keeps them unverified.
+    """
+    directory, plan = approved_plan(plan_file, approval)
+    workspace = Path(plan["workspace"]).resolve(strict=True)
+    path = state_path(workspace, plan["return_id"])
+    reject_code_location(path, "WORKSPACE_IN_CODE_TREE")
+    with workspace_lock(workspace) as lock:
+        record = ledger_path(workspace) / (approval + ".json")
+        if not record.exists() and not record.is_symlink():
+            raise GuardError("PLAN_NOT_CONSUMED")
+        if is_settled(record):
+            raise GuardError("ALREADY_SETTLED")
+        receipt = {
+            "plan_sha256": approval,
+            "changed_fields": sorted(plan["patch"]),
+            "verified": False,
+            "rollback_verified": False,
+            "recovered": True,
+        }
+        if accept_current is not None:
+            if sha256(regular_bytes(path)) != accept_current:
+                raise GuardError("STATE_NOT_REVIEWED")
+            receipt["status"] = "accepted_unverified"
+        else:
+            before, expected, original = validate_plan(plan)
+            binary = bound_binary(plan, workspace)
+            client = client_factory(binary, workspace, directory / "recover-commands", lock)
+            if client.version() != plan["version"]:
+                raise GuardError("VERSION_CHANGED")
+            raw = regular_bytes(path)
+            current = parse_json(raw.decode("utf-8"))
+            if equal(current, expected):
+                checked_forms(client, plan["return_id"], expected)
+                status = "noop_verified" if equal(before, expected) else "applied_verified"
+                receipt.update(status=status, verified=True)
+            elif equal(current, before):
+                checked_forms(client, plan["return_id"], before)
+                receipt.update(status="failed_unchanged", rollback_verified=True)
+            elif not same_non_target(before, current, plan["node_type"], plan["entry_id"]):
+                raise GuardError("UNRELATED_DRIFT")
+            elif restore is None:
+                raise GuardError("RESTORE_NOT_APPROVED")
+            elif sha256(raw) != restore:
+                raise GuardError("STATE_NOT_REVIEWED")
+            else:
+                keep_replaced_state(directory, raw)
+                if regular_bytes(path) != raw:
+                    raise GuardError("STATE_NOT_REVIEWED")
+                restore_original(client, plan, path, before, original)
+                receipt.update(status="failed_rolled_back", rollback_verified=True)
+            settled = expected if receipt["verified"] else before
+            if not equal(parse_json(regular_bytes(path).decode("utf-8")), settled):
+                raise GuardError("STATE_CHANGED_DURING_READBACK")
+        # The ledger is last: until it is replaced, the workspace stays refused.
+        replace_json(directory / "receipt.json", receipt)
+        replace_json(record, receipt)
         return receipt

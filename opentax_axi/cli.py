@@ -6,10 +6,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from .contracts import SUPPORTED_VERSION, GuardError, parse_json, sha256
-from .guard import apply_plan, prepare
+from .contracts import SUPPORTED_VERSIONS, GuardError, parse_json, sha256
+from .guard import apply_plan, prepare, recover
 from .output import emit
-from .reporting import public_receipt
+from .reporting import UNRESOLVED, public_receipt
 from .storage import private_directory, regular_bytes
 
 
@@ -58,6 +58,25 @@ def parser():
         required=True,
         help="Exact plan SHA-256 reviewed/authorized by caller; no default.",
     )
+    rec = sub.add_parser(
+        "recover",
+        description="Settle one interrupted or recovery-required apply so guarded work can continue. Decides from the stored state; writes to the return only with --restore.",
+        epilog="Examples:\n  opentax-guard recover --plan /private/plan-1/plan.json --approve SHA256\n  opentax-guard recover --plan /private/plan-1/plan.json --approve SHA256 --restore STATE_SHA256\n  opentax-guard recover --help",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    rec.add_argument("--plan", required=True, help="Private consumed plan; no default.")
+    rec.add_argument("--approve", required=True, help="Exact SHA-256 of that plan; no default.")
+    choice = rec.add_mutually_exclusive_group()
+    choice.add_argument(
+        "--restore",
+        metavar="STATE_SHA256",
+        help="Approve writing the original entry back when only that entry differs. SHA-256 of the return.json you reviewed; a private copy is kept.",
+    )
+    choice.add_argument(
+        "--accept-current",
+        metavar="STATE_SHA256",
+        help="Keep the current return state unverified. SHA-256 of the return.json you reviewed.",
+    )
     receipt = sub.add_parser(
         "receipt",
         description="Read the historical outcome of one consumed plan; not a current return validation.",
@@ -77,7 +96,7 @@ def main(argv=None):
                     "capability": "guarded-existing-entry-update",
                     "selected_return": "none",
                     "opentax_available": shutil.which("opentax") is not None,
-                    "supported_upstream": SUPPORTED_VERSION,
+                    "supported_upstream": list(SUPPORTED_VERSIONS),
                     "next": ["opentax-guard prepare --help", "opentax-guard apply --help"],
                 }
             )
@@ -106,6 +125,22 @@ def main(argv=None):
             ]
         elif args.command == "apply":
             result = public_receipt(apply_plan(args.plan, args.approve), args.approve)
+            following = "recover" if result["status"] in UNRESOLVED else "prepare"
+            result["next"] = [
+                "opentax-guard receipt --plan " + shlex.quote(args.plan),
+                f"opentax-guard {following} --help",
+            ]
+        elif args.command == "recover":
+            settled = public_receipt(
+                recover(
+                    args.plan,
+                    args.approve,
+                    restore=args.restore,
+                    accept_current=args.accept_current,
+                ),
+                args.approve,
+            )
+            result = {**settled, "status": "recovery_settled", "outcome": settled["status"]}
             result["next"] = [
                 "opentax-guard receipt --plan " + shlex.quote(args.plan),
                 "opentax-guard prepare --help",
@@ -123,15 +158,16 @@ def main(argv=None):
                 next=["opentax-guard prepare --help", "opentax-guard apply --help"],
             )
         emit(result)
-        return 0 if result["status"] in ("prepared", "applied_verified", "noop_verified") else 1
+        done = ("prepared", "applied_verified", "noop_verified", "recovery_settled")
+        return 0 if result["status"] in done else 1
     except GuardError as exc:
-        emit(
-            {
-                "status": "error",
-                "code": exc.code,
-                "next": ["opentax-guard prepare --help", "opentax-guard receipt --help"],
-            }
-        )
+        error = {"status": "error", "code": exc.code}
+        if exc.plan_sha256 is not None:
+            error["plan_sha256"] = exc.plan_sha256
+        unsettled = args.command == "recover" or exc.code == "UNRESOLVED_APPLY"
+        first = "recover" if unsettled else "prepare"
+        error["next"] = [f"opentax-guard {first} --help", "opentax-guard receipt --help"]
+        emit(error)
         return 1
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, RecursionError):
         emit(

@@ -7,7 +7,8 @@ from pathlib import Path
 from test_contracts import STATE
 
 from opentax_axi.contracts import GuardError, canonical, forms_from_state, parse_json, sha256
-from opentax_axi.guard import apply_plan, prepare
+from opentax_axi.guard import apply_plan, prepare, recover
+from opentax_axi.storage import workspace_lock
 
 
 class LocalStoreClient:
@@ -18,7 +19,7 @@ class LocalStoreClient:
     drift_once = False
     writes = 0
 
-    def __init__(self, binary, workspace, logs):
+    def __init__(self, binary, workspace, logs, writer_lock=None):
         self.state = Path(workspace) / ".state/returns" / STATE["meta"]["returnId"] / "return.json"
 
     def version(self):
@@ -101,6 +102,13 @@ class GuardTests(unittest.TestCase):
         self.assertTrue((Path(p["plan"]).parent / "receipt.json").exists())
         for f in (self.root / "plan").rglob("*"):
             self.assertEqual(f.stat().st_mode & 0o077, 0)
+
+    def test_float_spelling_of_stored_number_is_a_noop(self):
+        self.patch.write_text('{"amount":10.0}')
+        p = self.plan()
+        self.assertEqual(p["changed_fields"], [])
+        self.assertEqual(self.apply(p)["status"], "noop_verified")
+        self.assertEqual(LocalStoreClient.writes, 0)
 
     def test_replay_refused(self):
         p = self.plan()
@@ -410,9 +418,10 @@ class GuardTests(unittest.TestCase):
 
     def test_lock_refused(self):
         p = self.plan()
-        (self.work / ".state/.opentax-axi.lock").touch(mode=0o600)
-        with self.assertRaises(GuardError):
-            self.apply(p)
+        with workspace_lock(self.work):
+            with self.assertRaises(GuardError) as ctx:
+                self.apply(p)
+        self.assertEqual(ctx.exception.code, "WORKSPACE_BUSY")
         self.assertEqual(LocalStoreClient.writes, 0)
 
     def test_symlink_state_refused(self):
@@ -490,6 +499,234 @@ class GuardTests(unittest.TestCase):
             self.assertFalse((self.root / "state-in-code").exists())
         finally:
             shutil.rmtree(workspace)
+
+    def ledger_record(self, prepared):
+        consumed = self.work / ".state/.opentax-axi/consumed"
+        return consumed / (prepared["plan_sha256"] + ".json")
+
+    def interrupt(self, prepared, mutate=None):
+        """Kill the apply after its write, as a terminated guard would leave it."""
+
+        class Interrupted(LocalStoreClient):
+            def update(inner, *args):
+                if mutate is None:
+                    raise KeyboardInterrupt
+                super().update(*args)
+                state = parse_json(inner.state.read_text())
+                mutate(state)
+                inner.state.write_text(canonical(state))
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            apply_plan(prepared["plan"], prepared["plan_sha256"], client_factory=Interrupted)
+        LocalStoreClient.writes = 0
+
+    def recover(self, prepared, **options):
+        return recover(
+            prepared["plan"], prepared["plan_sha256"], client_factory=LocalStoreClient, **options
+        )
+
+    def assert_blocked_by(self, prepared, name):
+        with self.assertRaises(GuardError) as error:
+            self.plan(name)
+        self.assertEqual(error.exception.code, "UNRESOLVED_APPLY")
+        self.assertEqual(error.exception.plan_sha256, prepared["plan_sha256"])
+
+    def assert_refused(self, code, operation):
+        with self.assertRaises(GuardError) as error:
+            operation()
+        self.assertEqual(error.exception.code, code)
+
+    def test_interrupted_apply_blocks_new_plans_and_other_applies(self):
+        waiting = self.plan("waiting")
+        interrupted = self.plan("interrupted")
+        self.interrupt(interrupted)
+        self.assert_blocked_by(interrupted, "next")
+        with self.assertRaises(GuardError) as error:
+            self.apply(waiting)
+        self.assertEqual(error.exception.code, "UNRESOLVED_APPLY")
+        self.assertEqual(LocalStoreClient.writes, 0)
+        # The refusal consumed nothing: not the artifact path, not the waiting approval.
+        self.assertEqual(self.recover(interrupted)["status"], "failed_unchanged")
+        self.plan("next")
+        self.assertEqual(self.apply(waiting)["status"], "applied_verified")
+
+    def test_recovery_required_blocks_new_plans(self):
+        p = self.plan()
+        LocalStoreClient.drift_once = True
+        self.assertEqual(self.apply(p)["status"], "recovery_required")
+        self.assert_blocked_by(p, "next")
+
+    def test_truncated_ledger_record_blocks_and_is_recoverable(self):
+        p = self.plan()
+        self.interrupt(p)
+        self.ledger_record(p).write_text("")
+        (Path(p["plan"]).parent / "receipt.json").unlink()
+        self.assert_blocked_by(p, "next")
+        self.assertEqual(self.recover(p)["status"], "failed_unchanged")
+        self.plan("after")
+
+    def test_leftover_temporary_ledger_file_does_not_block(self):
+        p = self.plan()
+        self.apply(p)
+        leftover = self.ledger_record(p).with_name(".receipt-" + "0" * 32)
+        leftover.write_text("")
+        leftover.chmod(0o600)
+        self.plan("after")
+
+    def test_recover_settles_a_landed_change_without_writing(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: None)
+        result = self.recover(p)
+        self.assertEqual(result["status"], "applied_verified")
+        self.assertTrue(result["verified"])
+        self.assertEqual(LocalStoreClient.writes, 0)
+        self.assertEqual(parse_json(self.ledger_record(p).read_text()), result)
+        self.assertEqual(parse_json((Path(p["plan"]).parent / "receipt.json").read_text()), result)
+        self.plan("after")
+
+    def state_hash(self):
+        return sha256(self.path.read_bytes())
+
+    def test_restore_is_bound_to_reviewed_state_and_keeps_it(self):
+        p = self.plan()
+        # A later edit to the same entry, not a partial write of this plan.
+        self.interrupt(p, lambda state: state["inputs"]["sample"][0]["fields"].update(amount=500))
+        reviewed = self.path.read_bytes()
+        self.assert_refused("STATE_NOT_REVIEWED", lambda: self.recover(p, restore="0" * 64))
+        self.assertEqual(LocalStoreClient.writes, 0)
+        self.assertEqual(self.path.read_bytes(), reviewed)
+        self.recover(p, restore=sha256(reviewed))
+        kept = list(Path(p["plan"]).parent.glob("replaced-*.return.json"))
+        self.assertEqual([f.read_bytes() for f in kept], [reviewed])
+        self.assertEqual(kept[0].stat().st_mode & 0o077, 0)
+
+    def test_restore_refuses_a_change_made_while_recovery_was_running(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["inputs"]["sample"][0]["fields"].pop("source"))
+        reviewed = self.state_hash()
+
+        class Drifts(LocalStoreClient):
+            def version(inner):
+                state = parse_json(inner.state.read_text())
+                state["inputs"]["sample"][0]["fields"]["amount"] = 77
+                inner.state.write_text(canonical(state))
+                return super().version()
+
+        self.assert_refused(
+            "STATE_NOT_REVIEWED",
+            lambda: recover(p["plan"], p["plan_sha256"], restore=reviewed, client_factory=Drifts),
+        )
+        self.assertEqual(Drifts.writes, 0)
+        fields = parse_json(self.path.read_text())["inputs"]["sample"][0]["fields"]
+        self.assertEqual(fields["amount"], 77)
+
+    def test_partial_target_is_restored_only_with_separate_approval(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["inputs"]["sample"][0]["fields"].pop("source"))
+        self.assert_refused("RESTORE_NOT_APPROVED", lambda: self.recover(p))
+        self.assertEqual(LocalStoreClient.writes, 0)
+        self.assert_blocked_by(p, "next")
+        result = self.recover(p, restore=self.state_hash())
+        self.assertEqual(result["status"], "failed_rolled_back")
+        self.assertFalse(result["verified"])
+        self.assertEqual(LocalStoreClient.writes, 1)
+        self.assertEqual(parse_json(self.path.read_text()), STATE)
+        self.plan("after")
+
+    def test_failed_restore_stays_unresolved(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["inputs"]["sample"][0]["fields"].pop("source"))
+        LocalStoreClient.drop_once = True
+        self.assert_refused(
+            "ROLLBACK_STATE_MISMATCH", lambda: self.recover(p, restore=self.state_hash())
+        )
+        self.assert_blocked_by(p, "next")
+        result = self.recover(p, restore=self.state_hash())
+        self.assertEqual(result["status"], "failed_rolled_back")
+
+    def test_unrelated_drift_is_never_overwritten_by_recovery(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["meta"].update(external_change=True))
+        drifted = self.path.read_bytes()
+        for restore in (None, sha256(drifted)):
+            with self.subTest(restore=restore):
+                self.assert_refused("UNRELATED_DRIFT", lambda: self.recover(p, restore=restore))
+        self.assertEqual(self.path.read_bytes(), drifted)
+        self.assertEqual(LocalStoreClient.writes, 0)
+
+    def test_missing_target_is_never_recreated_by_recovery(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["inputs"]["sample"].clear())
+        self.assert_refused("UNRELATED_DRIFT", lambda: self.recover(p, restore=self.state_hash()))
+        self.assertEqual(LocalStoreClient.writes, 0)
+
+    def test_accepting_current_state_is_bound_to_reviewed_bytes(self):
+        p = self.plan()
+        self.interrupt(p, lambda state: state["meta"].update(external_change=True))
+        reviewed = sha256(self.path.read_bytes())
+        self.assert_refused("STATE_NOT_REVIEWED", lambda: self.recover(p, accept_current="0" * 64))
+        self.assert_blocked_by(p, "next")
+        result = self.recover(p, accept_current=reviewed)
+        self.assertEqual(result["status"], "accepted_unverified")
+        self.assertFalse(result["verified"])
+        self.assertFalse(result["rollback_verified"])
+        self.assertEqual(sha256(self.path.read_bytes()), reviewed)
+        self.plan("after")
+
+    def test_unparseable_state_can_be_accepted_but_not_classified(self):
+        p = self.plan()
+        self.interrupt(p)
+        self.path.write_text('{"meta":')
+        self.assert_refused("INVALID_JSON", lambda: self.recover(p, restore=self.state_hash()))
+        self.assertEqual(LocalStoreClient.writes, 0)
+        result = self.recover(p, accept_current=sha256(self.path.read_bytes()))
+        self.assertEqual(result["status"], "accepted_unverified")
+
+    def test_recovery_refuses_disagreement_between_store_and_listing(self):
+        p = self.plan()
+        self.interrupt(p)
+
+        class Disagrees(LocalStoreClient):
+            def forms(inner, rid):
+                forms = super().forms(rid)
+                forms[0]["fields"]["amount"] += 2
+                return forms
+
+        self.assert_refused(
+            "CLI_STORE_DISAGREEMENT",
+            lambda: recover(p["plan"], p["plan_sha256"], client_factory=Disagrees),
+        )
+        self.assert_blocked_by(p, "next")
+
+    def test_only_an_unresolved_consumed_plan_can_be_recovered(self):
+        p = self.plan()
+        self.assert_refused("PLAN_NOT_CONSUMED", lambda: self.recover(p))
+        self.apply(p)
+        self.assert_refused("ALREADY_SETTLED", lambda: self.recover(p))
+        self.assert_refused(
+            "APPROVAL_MISMATCH",
+            lambda: recover(p["plan"], "0" * 64, client_factory=LocalStoreClient),
+        )
+
+    def test_recovered_plan_cannot_be_applied_again(self):
+        p = self.plan()
+        self.interrupt(p)
+        self.recover(p)
+        self.assert_refused("PLAN_ALREADY_CONSUMED", lambda: self.apply(p))
+        self.assertEqual(LocalStoreClient.writes, 0)
+
+    def test_recovery_waits_for_a_surviving_writer(self):
+        p = self.plan()
+        self.interrupt(p)
+        with workspace_lock(self.work):
+            self.assert_refused("WORKSPACE_BUSY", lambda: self.recover(p))
+
+    def test_recovery_refuses_a_changed_executable(self):
+        p = self.plan()
+        self.interrupt(p)
+        self.binary.write_bytes(b"changed")
+        self.assert_refused("CONTEXT_OR_EXECUTABLE_CHANGED", lambda: self.recover(p))
 
     def test_nonprivate_patch_refused(self):
         self.patch.chmod(0o644)

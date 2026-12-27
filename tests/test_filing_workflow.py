@@ -134,9 +134,9 @@ class FilingCLITests(unittest.TestCase):
         ]
         return root, selected, manifest, context
 
-    def assert_private_failure(self, result):
+    def assert_private_failure(self, result, code):
         self.assertEqual(result.returncode, 1)
-        self.assertIn("code: FILING_WORKFLOW_CHECK_FAILED", result.stdout)
+        self.assertIn(f"code: {code}\n", result.stdout)
         self.assertNotIn("PRIVATE_SENTINEL", result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
 
@@ -171,7 +171,10 @@ class FilingCLITests(unittest.TestCase):
         self.assertEqual(selected.read_bytes(), original)
         self.assertEqual(list(root.iterdir()), [selected])
         before = manifest.read_bytes()
-        self.assert_private_failure(self.capture(selected, manifest, context))
+        # An existing destination is an untyped local failure, not a domain finding.
+        self.assert_private_failure(
+            self.capture(selected, manifest, context), "FILING_WORKFLOW_CHECK_FAILED"
+        )
         self.assertEqual(manifest.read_bytes(), before)
 
     def test_changed_selected_bytes_are_refused_without_private_details(self):
@@ -180,7 +183,7 @@ class FilingCLITests(unittest.TestCase):
         before = manifest.read_bytes()
         selected.write_bytes(b"PRIVATE_SENTINEL changed selected bytes\n")
         result = self.run_cli("package-verify", *context, "--manifest", str(manifest))
-        self.assert_private_failure(result)
+        self.assert_private_failure(result, "package_changed")
         self.assertEqual(manifest.read_bytes(), before)
 
     def test_changed_context_is_refused_without_private_details(self):
@@ -195,19 +198,22 @@ class FilingCLITests(unittest.TestCase):
                 changed = list(context)
                 changed[changed.index(flag) + 1] = value
                 result = self.run_cli("package-verify", *changed, "--manifest", str(manifest))
-                self.assert_private_failure(result)
+                self.assert_private_failure(result, "package_context_mismatch")
 
     def test_package_and_code_destinations_are_refused_before_creation(self):
         root, selected, _, context = self.package()
         destinations = [
-            root / "manifest.json",
-            self.script.parents[1] / ("." + self.directory.name + "-manifest.json"),
+            (root / "manifest.json", "OUTPUT_INSIDE_SELECTED_PACKAGE"),
+            (
+                self.script.parents[1] / ("." + self.directory.name + "-manifest.json"),
+                "ARTIFACTS_IN_CODE_TREE",
+            ),
         ]
         original = selected.read_bytes()
-        for destination in destinations:
+        for destination, code in destinations:
             with self.subTest(destination=destination.name):
                 self.assertFalse(destination.exists())
-                self.assert_private_failure(self.capture(selected, destination, context))
+                self.assert_private_failure(self.capture(selected, destination, context), code)
                 self.assertFalse(destination.exists())
         self.assertEqual(selected.read_bytes(), original)
         self.assertEqual(list(root.iterdir()), [selected])
@@ -217,8 +223,14 @@ class FilingCLITests(unittest.TestCase):
         payload = b'{"PRIVATE_SENTINEL":'
         matrix.write_bytes(payload)
         matrix.chmod(0o600)
-        self.assert_private_failure(self.run_cli("queue", "--matrix", str(matrix)))
+        self.assert_private_failure(self.run_cli("queue", "--matrix", str(matrix)), "INVALID_JSON")
         self.assertEqual(matrix.read_bytes(), payload)
+
+    def test_invalid_matrix_reports_its_fixed_contract_code(self):
+        matrix = self.directory / "PRIVATE_SENTINEL-matrix.json"
+        matrix.write_text('{"schema":"filing-matrix/1","rows":"PRIVATE_SENTINEL"}')
+        matrix.chmod(0o600)
+        self.assert_private_failure(self.run_cli("queue", "--matrix", str(matrix)), "invalid_rows")
 
     def test_oversized_valid_matrix_is_refused_before_assessment(self):
         matrix = self.directory / "PRIVATE_SENTINEL-matrix.json"
@@ -230,7 +242,9 @@ class FilingCLITests(unittest.TestCase):
         self.assertIn("status: preparation_assessed", assessed.stdout)
         payload = b" " * (1024 * 1024) + valid
         matrix.write_bytes(payload)
-        self.assert_private_failure(self.run_cli("queue", "--matrix", str(matrix)))
+        self.assert_private_failure(
+            self.run_cli("queue", "--matrix", str(matrix)), "INPUT_TOO_LARGE"
+        )
         self.assertEqual(matrix.read_bytes(), payload)
 
 
