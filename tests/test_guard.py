@@ -374,6 +374,35 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertEqual(parse_json(self.path.read_text()), STATE)
 
+    def test_failed_write_with_drift_during_unchanged_readback_stays_unresolved(self):
+        plan = self.plan()
+
+        class RejectedThenDrifts(LocalStoreClient):
+            attempted = False
+
+            def update(inner, *args):
+                inner.attempted = True
+                raise GuardError("CLI_FAILED")
+
+            def forms(inner, rid):
+                observed = super().forms(rid)
+                if inner.attempted:
+                    state = parse_json(inner.state.read_text())
+                    state["meta"]["external_change"] = True
+                    inner.state.write_text(canonical(state))
+                return observed
+
+        result = apply_plan(plan["plan"], plan["plan_sha256"], client_factory=RejectedThenDrifts)
+        drifted = self.path.read_bytes()
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["verified"])
+        self.assertFalse(result["rollback_verified"])
+        self.assertEqual(RejectedThenDrifts.writes, 0)
+        self.assertEqual(parse_json(self.ledger_record(plan).read_text()), result)
+        self.assertTrue(parse_json(drifted.decode("utf-8"))["meta"]["external_change"])
+        self.assert_blocked_by(plan, "next")
+        self.assertEqual(self.path.read_bytes(), drifted)
+
     def test_drift_during_readback_is_not_success_or_overwritten(self):
         plan = self.plan()
 

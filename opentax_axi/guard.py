@@ -240,6 +240,8 @@ def apply_plan(plan_file, approval, *, client_factory=Client):
                 current = parse_json(regular_bytes(path).decode("utf-8"))
                 if equal(current, before):
                     checked_forms(client, plan["return_id"], before)
+                    if not equal(parse_json(regular_bytes(path).decode("utf-8")), before):
+                        raise GuardError("STATE_CHANGED_DURING_READBACK")
                     receipt.update(status="failed_unchanged", rollback_verified=True)
                 elif same_non_target(before, current, plan["node_type"], plan["entry_id"]):
                     restore_original(client, plan, path, before, original)
